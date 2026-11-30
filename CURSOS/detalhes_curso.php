@@ -8,10 +8,11 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 // ============================================================
-// VERIFICAR LOGIN (NOVO SISTEMA)
+// VERIFICAR LOGIN E CONEXÃO
 // ============================================================
 require_once __DIR__ . '/../conexao_banco.php';
 
+// 1. MIDDLEWARE DE VERIFICAÇÃO DE UNIDADE
 require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
 
 if (!isLoggedIn()) {
@@ -20,21 +21,12 @@ if (!isLoggedIn()) {
 }
 
 // ============================================================
-// PERMISSÕES - TODOS OS TIPOS DE USUÁRIO PODEM VISUALIZAR (NOVO SISTEMA)
+// PERMISSÕES - TODOS OS TIPOS DE USUÁRIO PODEM VISUALIZAR
 // ============================================================
 $tipos_permitidos = ['admin_cliente', 'gerente', 'usuario', 'visualizador'];
 if (!in_array($_SESSION['tipo_usuario'] ?? '', $tipos_permitidos)) {
     setMessage('error', 'Acesso negado.');
     redirect('../AUTENTIFICACAO_ACESSO/dashboard.php');
-}
-
-$caminhoBanco = __DIR__ . '/../conexao_banco.php';
-if (!file_exists($caminhoBanco)) {
-    die('Arquivo de conexão não encontrado.');
-}
-require_once $caminhoBanco;
-if (!isset($conn)) {
-    die('Erro: conexão com banco não estabelecida.');
 }
 
 // ============================================================
@@ -44,21 +36,6 @@ $id_cliente = getClienteId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 $pode_editar = in_array($tipo_usuario, ['admin_cliente', 'gerente']);
-
-// Se não tiver unidade definida, buscar a primeira unidade do cliente
-if ($id_unidade_usuario == 0 || $id_unidade_usuario === null) {
-    try {
-        $stmt = $conn->prepare("SELECT id_unidade FROM unidades WHERE id_cliente = ? ORDER BY id_unidade LIMIT 1");
-        $stmt->execute([$id_cliente]);
-        $unidade = $stmt->fetch();
-        if ($unidade) {
-            $id_unidade_usuario = $unidade['id_unidade'];
-            $_SESSION['usuario_unidade'] = $id_unidade_usuario;
-        }
-    } catch (PDOException $e) {
-        $id_unidade_usuario = 0;
-    }
-}
 
 // ============================================================
 // RECEBER ID DO CURSO
@@ -71,7 +48,7 @@ if ($id_curso <= 0) {
 }
 
 // ============================================================
-// FUNÇÃO PARA BUSCAR DIAS DE RECESSO DA UNIDADE (MODIFICADA)
+// FUNÇÃO PARA BUSCAR DIAS DE RECESSO DA UNIDADE
 // ============================================================
 function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
     try {
@@ -121,7 +98,7 @@ function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
 }
 
 // ============================================================
-// BUSCAR DADOS DO CURSO (FILTRADOS POR CLIENTE)
+// BUSCAR DADOS DO CURSO (FILTRADOS POR CLIENTE E UNIDADE)
 // ============================================================
 try {
     $sql = "SELECT 
@@ -142,23 +119,19 @@ try {
             LEFT JOIN unidades u ON c.id_unidade = u.id_unidade AND u.id_cliente = c.id_cliente
             LEFT JOIN funcionarios f ON c.id_docente = f.id_funcionario AND f.id_cliente = c.id_cliente
             WHERE c.id_curso = :id_curso
-            AND c.id_cliente = :id_cliente";
+            AND c.id_cliente = :id_cliente
+            AND c.id_unidade = :id_unidade"; // TRAVA MULTI-TENANT
     
     $stmt = $conn->prepare($sql);
     $stmt->execute([
         ':id_curso' => $id_curso,
-        ':id_cliente' => $id_cliente
+        ':id_cliente' => $id_cliente,
+        ':id_unidade' => $id_unidade_usuario
     ]);
     $curso = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if (!$curso) {
-        setMessage('error', 'Curso não encontrado.');
-        redirect('listar_cursos.php');
-    }
-
-    // Verificar permissão do coordenador (gerente)
-    if ($tipo_usuario === 'gerente' && $curso['id_unidade'] != $id_unidade_usuario) {
-        setMessage('error', 'Você não tem permissão para visualizar este curso.');
+        setMessage('error', 'Curso não encontrado ou não pertence à unidade selecionada.');
         redirect('listar_cursos.php');
     }
 
@@ -236,40 +209,17 @@ function formatarHora($hora) {
 
 function getDiaSemana($data) {
     $dias = [
-        'Monday' => 'Segunda-feira',
-        'Tuesday' => 'Terça-feira',
-        'Wednesday' => 'Quarta-feira',
-        'Thursday' => 'Quinta-feira',
-        'Friday' => 'Sexta-feira',
-        'Saturday' => 'Sábado',
-        'Sunday' => 'Domingo'
+        'Monday' => 'Segunda-feira', 'Tuesday' => 'Terça-feira', 'Wednesday' => 'Quarta-feira',
+        'Thursday' => 'Quinta-feira', 'Friday' => 'Sexta-feira', 'Saturday' => 'Sábado', 'Sunday' => 'Domingo'
     ];
     $nome = date('l', strtotime($data));
     return $dias[$nome] ?? $nome;
 }
 
 function getStatusBadge($status) {
-    $classes = [
-        'agendada' => 'badge-agendada',
-        'realizada' => 'badge-realizada',
-        'cancelada' => 'badge-cancelada',
-        'remarcada' => 'badge-remarcada',
-        'aguardando_remarcacao' => 'badge-aguardando'
-    ];
-    $icons = [
-        'agendada' => 'fa-calendar-check',
-        'realizada' => 'fa-check-circle',
-        'cancelada' => 'fa-times-circle',
-        'remarcada' => 'fa-clock',
-        'aguardando_remarcacao' => 'fa-hourglass-half'
-    ];
-    $labels = [
-        'agendada' => '📅 Agendada',
-        'realizada' => '✅ Realizada',
-        'cancelada' => '❌ Cancelada',
-        'remarcada' => '🔄 Remarcada',
-        'aguardando_remarcacao' => '⏳ Aguardando'
-    ];
+    $classes = ['agendada' => 'badge-agendada', 'realizada' => 'badge-realizada', 'cancelada' => 'badge-cancelada', 'remarcada' => 'badge-remarcada', 'aguardando_remarcacao' => 'badge-aguardando'];
+    $icons = ['agendada' => 'fa-calendar-check', 'realizada' => 'fa-check-circle', 'cancelada' => 'fa-times-circle', 'remarcada' => 'fa-clock', 'aguardando_remarcacao' => 'fa-hourglass-half'];
+    $labels = ['agendada' => '📅 Agendada', 'realizada' => '✅ Realizada', 'cancelada' => '❌ Cancelada', 'remarcada' => '🔄 Remarcada', 'aguardando_remarcacao' => '⏳ Aguardando'];
     
     $classe = $classes[$status] ?? 'badge-agendada';
     $icone = $icons[$status] ?? 'fa-calendar-check';
@@ -279,74 +229,42 @@ function getStatusBadge($status) {
 }
 
 function getTurnoLabel($turno) {
-    $turnos = [
-        'manha' => '☀️ Manhã',
-        'tarde' => '🌤️ Tarde',
-        'noite' => '🌙 Noite'
-    ];
+    $turnos = ['manha' => '☀️ Manhã', 'tarde' => '🌤️ Tarde', 'noite' => '🌙 Noite'];
     return $turnos[$turno] ?? $turno;
 }
 
-// ============================================================
-// FUNÇÃO PARA VERIFICAR SE É FIM DE SEMANA
-// ============================================================
 function isFimDeSemana($data) {
     $diaSemana = date('N', strtotime($data));
     return $diaSemana >= 6;
 }
 
-// ============================================================
-// FUNÇÃO PARA VERIFICAR SE É RECESSO
-// ============================================================
 function isRecesso($data, $diasRecesso) {
     return isset($diasRecesso[$data]);
 }
 
-// ============================================================
-// FUNÇÃO PARA GERAR O INDICADOR DE STATUS DO DIA
-// ============================================================
 function getDiaStatus($data, $diasRecesso) {
     if (isset($diasRecesso[$data])) {
         $recesso = $diasRecesso[$data];
-        $tipoLabels = [
-            'feriado' => 'Feriado',
-            'recesso' => 'Recesso',
-            'ponto_facultativo' => 'Ponto Facultativo',
-            'paralisacao' => 'Paralisação'
-        ];
+        $tipoLabels = ['feriado' => 'Feriado', 'recesso' => 'Recesso', 'ponto_facultativo' => 'Ponto Facultativo', 'paralisacao' => 'Paralisação'];
         $tipo = $tipoLabels[$recesso['tipo']] ?? 'Recesso';
         return [
-            'status' => 'recesso',
-            'label' => $recesso['nome'],
-            'tipo' => $tipo,
-            'icon' => 'fa-calendar-times',
-            'color' => '#dc3545',
-            'bg' => '#ffe9e9'
+            'status' => 'recesso', 'label' => $recesso['nome'], 'tipo' => $tipo,
+            'icon' => 'fa-calendar-times', 'color' => '#dc3545', 'bg' => '#ffe9e9'
         ];
     }
     
     if (isFimDeSemana($data)) {
         $diaSemana = date('l', strtotime($data));
-        $dias = [
-            'Saturday' => 'Sábado',
-            'Sunday' => 'Domingo'
-        ];
+        $dias = ['Saturday' => 'Sábado', 'Sunday' => 'Domingo'];
         return [
-            'status' => 'fim_de_semana',
-            'label' => $dias[$diaSemana] ?? 'Fim de semana',
-            'tipo' => 'Fim de semana',
-            'icon' => 'fa-calendar-week',
-            'color' => '#6c757d',
-            'bg' => '#f5f5f5'
+            'status' => 'fim_de_semana', 'label' => $dias[$diaSemana] ?? 'Fim de semana', 'tipo' => 'Fim de semana',
+            'icon' => 'fa-calendar-week', 'color' => '#6c757d', 'bg' => '#f5f5f5'
         ];
     }
-    
     return null;
 }
 
-// Mensagens da sessão
 $message = getMessage();
-
 $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
 ?>
 <!DOCTYPE html>
@@ -362,384 +280,94 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
     <style>
         /* MANTIDO O MESMO CSS DO SEU ARQUIVO ORIGINAL */
         * { margin: 0; padding: 0; box-sizing: border-box; }
-        body {
-            font-family: 'Inter', sans-serif;
-            background: #f0f4fb;
-            display: flex;
-            height: 100vh;
-            overflow: hidden;
-        }
-        .main {
-            flex: 1;
-            padding: 28px 36px 20px;
-            overflow-y: auto;
-            display: flex;
-            flex-direction: column;
-            min-height: 0;
-        }
+        body { font-family: 'Inter', sans-serif; background: #f0f4fb; display: flex; height: 100vh; overflow: hidden; }
+        .main { flex: 1; padding: 28px 36px 20px; overflow-y: auto; display: flex; flex-direction: column; min-height: 0; }
+        .main::-webkit-scrollbar { width: 10px; }
+        .main::-webkit-scrollbar-track { background: #f0f4fb; border-radius: 8px; }
+        .main::-webkit-scrollbar-thumb { background: #c1c9d6; border-radius: 8px; }
+        .main::-webkit-scrollbar-thumb:hover { background: #a8b2c4; }
+        .main { scrollbar-width: thin; scrollbar-color: #c1c9d6 #f0f4fb; }
         
-        .main::-webkit-scrollbar {
-            width: 10px;
-        }
-        .main::-webkit-scrollbar-track {
-            background: #f0f4fb;
-            border-radius: 8px;
-        }
-        .main::-webkit-scrollbar-thumb {
-            background: #c1c9d6;
-            border-radius: 8px;
-        }
-        .main::-webkit-scrollbar-thumb:hover {
-            background: #a8b2c4;
-        }
-        .main {
-            scrollbar-width: thin;
-            scrollbar-color: #c1c9d6 #f0f4fb;
-        }
+        .page-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 28px; flex-wrap: wrap; gap: 16px; flex-shrink: 0; }
+        .page-title { font-size: 24px; font-weight: 700; color: #0e1a2b; }
+        .page-title i { color: #1a73e8; margin-right: 10px; }
+        .page-subtitle { font-size: 14px; color: #7a8aa0; margin-top: 4px; }
         
-        .page-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 28px;
-            flex-wrap: wrap;
-            gap: 16px;
-            flex-shrink: 0;
-        }
-        .page-title {
-            font-size: 24px;
-            font-weight: 700;
-            color: #0e1a2b;
-        }
-        .page-title i {
-            color: #1a73e8;
-            margin-right: 10px;
-        }
-        .page-subtitle {
-            font-size: 14px;
-            color: #7a8aa0;
-            margin-top: 4px;
-        }
+        .btn { padding: 9px 20px; border-radius: 60px; border: none; font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; transition: all 0.2s; text-decoration: none; }
+        .btn-secondary { background: #e2e9f3; color: #1a2639; border: 1px solid #d8e0ec; }
+        .btn-secondary:hover { background: #d0dbe8; }
+        .btn-primary { background: #1a73e8; color: #ffffff; border: none; box-shadow: 0 6px 16px -4px rgba(26, 115, 232, 0.35); }
+        .btn-primary:hover { background: #1557b0; transform: scale(1.02); }
+        .btn-success { background: #28a745; color: #ffffff; border: none; box-shadow: 0 6px 16px -4px rgba(40, 167, 69, 0.35); }
+        .btn-success:hover { background: #218838; transform: scale(1.02); }
         
-        .btn {
-            padding: 9px 20px;
-            border-radius: 60px;
-            border: none;
-            font-weight: 600;
-            font-size: 13px;
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            cursor: pointer;
-            transition: all 0.2s;
-            text-decoration: none;
-        }
-        .btn-secondary {
-            background: #e2e9f3;
-            color: #1a2639;
-            border: 1px solid #d8e0ec;
-        }
-        .btn-secondary:hover {
-            background: #d0dbe8;
-        }
-        .btn-primary {
-            background: #1a73e8;
-            color: #ffffff;
-            border: none;
-            box-shadow: 0 6px 16px -4px rgba(26, 115, 232, 0.35);
-        }
-        .btn-primary:hover {
-            background: #1557b0;
-            transform: scale(1.02);
-        }
-        .btn-success {
-            background: #28a745;
-            color: #ffffff;
-            border: none;
-            box-shadow: 0 6px 16px -4px rgba(40, 167, 69, 0.35);
-        }
-        .btn-success:hover {
-            background: #218838;
-            transform: scale(1.02);
-        }
-        
-        .info-cards {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 16px;
-            margin-bottom: 24px;
-            flex-shrink: 0;
-        }
-        .info-card {
-            background: #ffffff;
-            border-radius: 12px;
-            padding: 18px 20px;
-            border: 1px solid #ebf0f8;
-            text-align: center;
-            transition: all 0.2s;
-        }
-        .info-card:hover {
-            box-shadow: 0 4px 16px rgba(0,0,0,0.06);
-            transform: translateY(-2px);
-        }
-        .info-card .icon {
-            font-size: 28px;
-            margin-bottom: 6px;
-        }
-        .info-card .number {
-            font-size: 26px;
-            font-weight: 700;
-            color: #0e1a2b;
-        }
-        .info-card .label {
-            font-size: 13px;
-            color: #7a8aa0;
-            font-weight: 500;
-        }
+        .info-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 24px; flex-shrink: 0; }
+        .info-card { background: #ffffff; border-radius: 12px; padding: 18px 20px; border: 1px solid #ebf0f8; text-align: center; transition: all 0.2s; }
+        .info-card:hover { box-shadow: 0 4px 16px rgba(0,0,0,0.06); transform: translateY(-2px); }
+        .info-card .icon { font-size: 28px; margin-bottom: 6px; }
+        .info-card .number { font-size: 26px; font-weight: 700; color: #0e1a2b; }
+        .info-card .label { font-size: 13px; color: #7a8aa0; font-weight: 500; }
         .info-card .number.blue { color: #1a73e8; }
         .info-card .number.green { color: #28a745; }
         .info-card .number.orange { color: #f9ab00; }
         .info-card .number.red { color: #dc3545; }
         .info-card .number.purple { color: #6f42c1; }
         
-        .curso-detalhes {
-            background: #ffffff;
-            border-radius: 16px;
-            border: 1px solid #ebf0f8;
-            padding: 28px 32px;
-            margin-bottom: 24px;
-            flex-shrink: 0;
-        }
-        .curso-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            flex-wrap: wrap;
-            gap: 16px;
-            margin-bottom: 20px;
-            padding-bottom: 16px;
-            border-bottom: 2px solid #f0f4fb;
-        }
-        .curso-titulo {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            flex-wrap: wrap;
-        }
-        .curso-titulo .numero {
-            font-size: 28px;
-            font-weight: 700;
-            color: #1a73e8;
-        }
-        .curso-titulo .nome {
-            font-size: 22px;
-            font-weight: 600;
-            color: #0e1a2b;
-        }
-        .curso-titulo .status {
-            font-size: 13px;
-            font-weight: 600;
-            padding: 4px 14px;
-            border-radius: 20px;
-        }
+        .curso-detalhes { background: #ffffff; border-radius: 16px; border: 1px solid #ebf0f8; padding: 28px 32px; margin-bottom: 24px; flex-shrink: 0; }
+        .curso-header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 16px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 2px solid #f0f4fb; }
+        .curso-titulo { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        .curso-titulo .numero { font-size: 28px; font-weight: 700; color: #1a73e8; }
+        .curso-titulo .nome { font-size: 22px; font-weight: 600; color: #0e1a2b; }
+        .curso-titulo .status { font-size: 13px; font-weight: 600; padding: 4px 14px; border-radius: 20px; }
         .status-ativo { background: #e6f7e9; color: #1e8546; }
         .status-inativo { background: #ffe9e9; color: #b33a3a; }
         .status-concluido { background: #e3f2fd; color: #0d47a1; }
         
-        .curso-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            gap: 16px 24px;
-        }
-        .curso-item {
-            display: flex;
-            flex-direction: column;
-            padding: 10px 14px;
-            background: #f8faff;
-            border-radius: 10px;
-            border: 1px solid #eef4fa;
-        }
-        .curso-item .label {
-            font-size: 11px;
-            color: #7a8aa0;
-            text-transform: uppercase;
-            font-weight: 600;
-            letter-spacing: 0.3px;
-        }
-        .curso-item .value {
-            font-size: 15px;
-            font-weight: 600;
-            color: #0e1a2b;
-            margin-top: 2px;
-        }
-        .curso-item .value i {
-            color: #1a73e8;
-            margin-right: 6px;
-        }
-        .curso-item .value .badge-tipo {
-            font-size: 12px;
-            font-weight: 500;
-            padding: 2px 10px;
-            border-radius: 12px;
-        }
+        .curso-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px 24px; }
+        .curso-item { display: flex; flex-direction: column; padding: 10px 14px; background: #f8faff; border-radius: 10px; border: 1px solid #eef4fa; }
+        .curso-item .label { font-size: 11px; color: #7a8aa0; text-transform: uppercase; font-weight: 600; letter-spacing: 0.3px; }
+        .curso-item .value { font-size: 15px; font-weight: 600; color: #0e1a2b; margin-top: 2px; }
+        .curso-item .value i { color: #1a73e8; margin-right: 6px; }
+        .curso-item .value .badge-tipo { font-size: 12px; font-weight: 500; padding: 2px 10px; border-radius: 12px; }
         .badge-tipo-tecnico { background: #e3f2fd; color: #0d47a1; }
         .badge-tipo-agil { background: #e8f5e9; color: #1b5e20; }
         .badge-tipo-pos { background: #f3e5f5; color: #6a1b9a; }
         
-        .progresso-container {
-            margin-top: 16px;
-            padding: 16px 20px;
-            background: #f8faff;
-            border-radius: 10px;
-            border: 1px solid #eef4fa;
-        }
-        .progresso-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 8px;
-            flex-wrap: wrap;
-            gap: 8px;
-        }
-        .progresso-header .label {
-            font-size: 14px;
-            font-weight: 600;
-            color: #0e1a2b;
-        }
-        .progresso-header .percentual {
-            font-size: 20px;
-            font-weight: 700;
-        }
+        .progresso-container { margin-top: 16px; padding: 16px 20px; background: #f8faff; border-radius: 10px; border: 1px solid #eef4fa; }
+        .progresso-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 8px; }
+        .progresso-header .label { font-size: 14px; font-weight: 600; color: #0e1a2b; }
+        .progresso-header .percentual { font-size: 20px; font-weight: 700; }
         .progresso-header .percentual.verde { color: #28a745; }
         .progresso-header .percentual.amarelo { color: #f9ab00; }
         .progresso-header .percentual.vermelho { color: #dc3545; }
         
-        .progresso-bar {
-            width: 100%;
-            height: 10px;
-            background: #e2e9f3;
-            border-radius: 8px;
-            overflow: hidden;
-        }
-        .progresso-bar .fill {
-            height: 100%;
-            border-radius: 8px;
-            transition: width 0.6s ease;
-            background: linear-gradient(90deg, #1a73e8, #4dabf7);
-        }
+        .progresso-bar { width: 100%; height: 10px; background: #e2e9f3; border-radius: 8px; overflow: hidden; }
+        .progresso-bar .fill { height: 100%; border-radius: 8px; transition: width 0.6s ease; background: linear-gradient(90deg, #1a73e8, #4dabf7); }
         .progresso-bar .fill.verde { background: linear-gradient(90deg, #28a745, #5cb85c); }
         .progresso-bar .fill.amarelo { background: linear-gradient(90deg, #f9ab00, #ffc107); }
         .progresso-bar .fill.vermelho { background: linear-gradient(90deg, #dc3545, #ff6b6b); }
         
-        .progresso-detalhes {
-            display: flex;
-            gap: 20px;
-            margin-top: 10px;
-            flex-wrap: wrap;
-            font-size: 13px;
-            color: #5a6a7e;
-        }
-        .progresso-detalhes span i {
-            color: #1a73e8;
-            margin-right: 4px;
-        }
+        .progresso-detalhes { display: flex; gap: 20px; margin-top: 10px; flex-wrap: wrap; font-size: 13px; color: #5a6a7e; }
+        .progresso-detalhes span i { color: #1a73e8; margin-right: 4px; }
         
-        .table-wrapper {
-            background: #ffffff;
-            border-radius: 16px;
-            border: 1px solid #ebf0f8;
-            overflow: hidden;
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            min-height: 400px;
-        }
-        .table-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 16px 22px;
-            border-bottom: 1px solid #f0f4fb;
-            flex-wrap: wrap;
-            gap: 10px;
-            flex-shrink: 0;
-            background: #ffffff;
-        }
-        .table-header h3 {
-            font-size: 15px;
-            font-weight: 600;
-            color: #0e1a2b;
-        }
-        .table-header h3 i {
-            color: #1a73e8;
-            margin-right: 8px;
-        }
+        .table-wrapper { background: #ffffff; border-radius: 16px; border: 1px solid #ebf0f8; overflow: hidden; flex: 1; display: flex; flex-direction: column; min-height: 400px; }
+        .table-header { display: flex; justify-content: space-between; align-items: center; padding: 16px 22px; border-bottom: 1px solid #f0f4fb; flex-wrap: wrap; gap: 10px; flex-shrink: 0; background: #ffffff; }
+        .table-header h3 { font-size: 15px; font-weight: 600; color: #0e1a2b; }
+        .table-header h3 i { color: #1a73e8; margin-right: 8px; }
         
-        .table-scroll {
-            overflow: auto;
-            flex: 1;
-            min-height: 300px;
-            max-height: 550px;
-            padding: 0 4px 4px 4px;
-        }
-        .table-scroll::-webkit-scrollbar {
-            width: 10px;
-            height: 10px;
-        }
-        .table-scroll::-webkit-scrollbar-track {
-            background: #f0f4fb;
-            border-radius: 8px;
-        }
-        .table-scroll::-webkit-scrollbar-thumb {
-            background: #c1c9d6;
-            border-radius: 8px;
-        }
-        .table-scroll::-webkit-scrollbar-thumb:hover {
-            background: #a8b2c4;
-        }
-        .table-scroll {
-            scrollbar-width: thin;
-            scrollbar-color: #c1c9d6 #f0f4fb;
-        }
+        .table-scroll { overflow: auto; flex: 1; min-height: 300px; max-height: 550px; padding: 0 4px 4px 4px; }
+        .table-scroll::-webkit-scrollbar { width: 10px; height: 10px; }
+        .table-scroll::-webkit-scrollbar-track { background: #f0f4fb; border-radius: 8px; }
+        .table-scroll::-webkit-scrollbar-thumb { background: #c1c9d6; border-radius: 8px; }
+        .table-scroll::-webkit-scrollbar-thumb:hover { background: #a8b2c4; }
+        .table-scroll { scrollbar-width: thin; scrollbar-color: #c1c9d6 #f0f4fb; }
         
-        .table-aulas {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 13px;
-            min-width: 1100px;
-        }
-        .table-aulas thead {
-            background: #f9fbfe;
-            border-bottom: 2px solid #eef3fa;
-            position: sticky;
-            top: 0;
-            z-index: 10;
-        }
-        .table-aulas th {
-            text-align: left;
-            padding: 10px 14px;
-            font-weight: 600;
-            font-size: 11px;
-            text-transform: uppercase;
-            letter-spacing: 0.3px;
-            color: #5a6a7e;
-            background: #f9fbfe;
-            white-space: nowrap;
-            border-bottom: 2px solid #e2e9f3;
-        }
-        .table-aulas td {
-            padding: 10px 14px;
-            border-bottom: 1px solid #f0f4fc;
-            color: #1a2639;
-            font-size: 13px;
-            vertical-align: middle;
-        }
-        .table-aulas tbody tr:hover {
-            background: #f8faff;
-        }
-        .table-aulas tbody tr:last-child td {
-            border-bottom: none;
-        }
+        .table-aulas { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 1100px; }
+        .table-aulas thead { background: #f9fbfe; border-bottom: 2px solid #eef3fa; position: sticky; top: 0; z-index: 10; }
+        .table-aulas th { text-align: left; padding: 10px 14px; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.3px; color: #5a6a7e; background: #f9fbfe; white-space: nowrap; border-bottom: 2px solid #e2e9f3; }
+        .table-aulas td { padding: 10px 14px; border-bottom: 1px solid #f0f4fc; color: #1a2639; font-size: 13px; vertical-align: middle; }
+        .table-aulas tbody tr:hover { background: #f8faff; }
+        .table-aulas tbody tr:last-child td { border-bottom: none; }
         
         .badge-agendada { background: #fff8e1; color: #856404; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
         .badge-realizada { background: #e6f7e9; color: #1e8546; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
@@ -747,154 +375,35 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
         .badge-remarcada { background: #fff3cd; color: #856404; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
         .badge-aguardando { background: #e3f2fd; color: #0d47a1; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
         
-        .badge-recesso {
-            background: #ffe9e9;
-            color: #b33a3a;
-            padding: 4px 12px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: 600;
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
-            border: 1px solid #ffd6d6;
-        }
-        .badge-recesso i {
-            color: #dc3545;
-        }
-        .badge-fim-semana {
-            background: #f5f5f5;
-            color: #6c757d;
-            padding: 4px 12px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: 600;
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
-            border: 1px solid #e2e9f3;
-        }
-        .badge-fim-semana i {
-            color: #6c757d;
-        }
+        .badge-recesso { background: #ffe9e9; color: #b33a3a; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; border: 1px solid #ffd6d6; }
+        .badge-recesso i { color: #dc3545; }
+        .badge-fim-semana { background: #f5f5f5; color: #6c757d; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; border: 1px solid #e2e9f3; }
+        .badge-fim-semana i { color: #6c757d; }
         
-        .dia-sem-aula {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            padding: 6px 12px;
-            background: #f8faff;
-            border-radius: 8px;
-            border-left: 4px solid #6c757d;
-            font-size: 13px;
-            color: #5a6a7e;
-            margin: 2px 0;
-        }
-        .dia-sem-aula.recesso {
-            border-left-color: #dc3545;
-            background: #fff5f5;
-        }
-        .dia-sem-aula.fim-de-semana {
-            border-left-color: #6c757d;
-            background: #f8f9fa;
-        }
+        .dia-sem-aula { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: #f8faff; border-radius: 8px; border-left: 4px solid #6c757d; font-size: 13px; color: #5a6a7e; margin: 2px 0; }
+        .dia-sem-aula.recesso { border-left-color: #dc3545; background: #fff5f5; }
+        .dia-sem-aula.fim-de-semana { border-left-color: #6c757d; background: #f8f9fa; }
         
-        .badge-turno {
-            display: inline-block;
-            padding: 2px 10px;
-            border-radius: 12px;
-            font-size: 11px;
-            font-weight: 600;
-        }
+        .badge-turno { display: inline-block; padding: 2px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; }
         .badge-turno.manha { background: #fff3cd; color: #856404; }
         .badge-turno.tarde { background: #cce5ff; color: #004085; }
         .badge-turno.noite { background: #d6d8db; color: #383d41; }
         
-        .sala-tag {
-            display: inline-block;
-            background: #f0f4fb;
-            color: #1a2639;
-            padding: 2px 10px;
-            border-radius: 12px;
-            font-size: 12px;
-            border: 1px solid #e2e9f3;
-        }
-        .sala-tag i {
-            color: #1a73e8;
-            margin-right: 4px;
-        }
+        .sala-tag { display: inline-block; background: #f0f4fb; color: #1a2639; padding: 2px 10px; border-radius: 12px; font-size: 12px; border: 1px solid #e2e9f3; }
+        .sala-tag i { color: #1a73e8; margin-right: 4px; }
         
-        .professor-tag {
-            display: flex;
-            flex-direction: column;
-        }
-        .professor-tag .nome {
-            font-weight: 500;
-            color: #0e1a2b;
-        }
-        .professor-tag .email {
-            font-size: 11px;
-            color: #7a8aa0;
-        }
+        .professor-tag { display: flex; flex-direction: column; }
+        .professor-tag .nome { font-weight: 500; color: #0e1a2b; }
+        .professor-tag .email { font-size: 11px; color: #7a8aa0; }
         
-        .empty-state {
-            text-align: center;
-            padding: 60px 20px;
-            color: #7a8aa0;
-        }
-        .empty-state i {
-            font-size: 48px;
-            color: #dce3ef;
-            display: block;
-            margin-bottom: 12px;
-        }
+        .empty-state { text-align: center; padding: 60px 20px; color: #7a8aa0; }
+        .empty-state i { font-size: 48px; color: #dce3ef; display: block; margin-bottom: 12px; }
         
-        .sidebar {
-            width: 270px;
-            background: #ffffff;
-            border-right: 1px solid #e8edf5;
-            padding: 28px 20px;
-            display: flex;
-            flex-direction: column;
-            gap: 28px;
-            flex-shrink: 0;
-            overflow-y: auto;
-            height: 100vh;
-        }
-        .logo-area { display: flex; align-items: center; gap: 12px; padding-bottom: 8px; border-bottom: 2px solid #f0f4fb; }
-        .logo-icon { background: linear-gradient(145deg, #1a73e8, #0d47a1); width: 44px; height: 44px; border-radius: 14px; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 22px; box-shadow: 0 8px 16px -6px rgba(26, 115, 232, 0.3); }
-        .logo-text { font-size: 20px; font-weight: 700; color: #1a2639; }
-        .logo-text span { color: #1a73e8; }
-        .logo-text small { display: block; font-size: 11px; font-weight: 400; color: #7a8aa0; margin-top: 2px; }
-        .sidebar-menu { display: flex; flex-direction: column; gap: 4px; flex: 1; }
-        .menu-label { font-size: 11px; font-weight: 600; color: #9aabbf; text-transform: uppercase; letter-spacing: 0.5px; padding: 12px 16px 6px; }
-        .menu-item { display: flex; align-items: center; gap: 14px; padding: 10px 16px; border-radius: 10px; color: #5a6a7e; font-weight: 500; font-size: 14px; transition: all 0.15s ease; text-decoration: none; }
-        .menu-item i { width: 20px; font-size: 16px; color: #8a9bb5; transition: color 0.15s; }
-        .menu-item:hover { background: #f0f6ff; color: #1a2639; }
-        .menu-item:hover i { color: #1a73e8; }
-        .menu-item.active { background: #1a73e8; color: #ffffff; box-shadow: 0 4px 12px rgba(26, 115, 232, 0.3); }
-        .menu-item.active i { color: #ffffff; }
-        .sidebar-footer { border-top: 1px solid #edf2f9; padding-top: 16px; display: flex; flex-direction: column; align-items: stretch; gap: 12px; margin-top: auto; }
-        .sidebar-footer .user-row { display: flex; align-items: center; gap: 14px; }
-        .avatar { width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(145deg, #eef2f9, #dce3ef); display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 16px; color: #2d3a4f; }
-        .user-info { line-height: 1.3; }
-        .user-info .name { font-weight: 600; font-size: 13px; color: #1a2639; }
-        .user-info .role { font-size: 12px; color: #8a9bb5; }
-        .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #34a853; margin-right: 6px; }
-        .logout-btn-sidebar { display: flex; align-items: center; justify-content: center; gap: 8px; background: #dc3545; color: #ffffff; border: none; border-radius: 60px; padding: 10px 16px; font-weight: 600; font-size: 13px; text-decoration: none; transition: all 0.2s ease; width: 100%; box-shadow: 0 4px 12px rgba(220, 53, 69, 0.25); cursor: pointer; }
-        .logout-btn-sidebar:hover { background: #c82333; transform: translateY(-1px); box-shadow: 0 6px 16px rgba(220, 53, 69, 0.35); }
         .footer-system { text-align: center; font-size: 12px; color: #8a9bb5; padding: 16px 0 8px; border-top: 1px solid #e2e9f3; margin-top: auto; background: transparent; flex-shrink: 0; }
-        
-        .dia-sem-aula-row {
-            background: #fafcff !important;
-        }
-        .dia-sem-aula-row td {
-            padding: 6px 14px !important;
-            color: #5a6a7e !important;
-        }
+        .dia-sem-aula-row { background: #fafcff !important; }
+        .dia-sem-aula-row td { padding: 6px 14px !important; color: #5a6a7e !important; }
         
         @media (max-width: 820px) {
-            .sidebar { display: none; }
             .main { padding: 16px 18px; }
             .curso-grid { grid-template-columns: 1fr 1fr; }
             .info-cards { grid-template-columns: repeat(2, 1fr); }
@@ -939,9 +448,6 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
             </div>
         </header>
 
-        <!-- ============================================================
-        CARDS DE ESTATÍSTICAS
-        ============================================================ -->
         <div class="info-cards">
             <div class="info-card">
                 <div class="icon">📚</div>
@@ -970,9 +476,6 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
             </div>
         </div>
 
-        <!-- ============================================================
-        INFORMAÇÕES DO CURSO
-        ============================================================ -->
         <div class="curso-detalhes">
             <div class="curso-header">
                 <div class="curso-titulo">
@@ -981,16 +484,9 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
                     <?php
                         $statusClass = '';
                         $statusLabel = $curso['status_curso'];
-                        if ($curso['status_curso'] === 'ativo') {
-                            $statusClass = 'status-ativo';
-                            $statusLabel = '✅ Ativo';
-                        } elseif ($curso['status_curso'] === 'inativo') {
-                            $statusClass = 'status-inativo';
-                            $statusLabel = '❌ Inativo';
-                        } elseif ($curso['status_curso'] === 'concluido') {
-                            $statusClass = 'status-concluido';
-                            $statusLabel = '📌 Concluído';
-                        }
+                        if ($curso['status_curso'] === 'ativo') { $statusClass = 'status-ativo'; $statusLabel = '✅ Ativo'; }
+                        elseif ($curso['status_curso'] === 'inativo') { $statusClass = 'status-inativo'; $statusLabel = '❌ Inativo'; }
+                        elseif ($curso['status_curso'] === 'concluido') { $statusClass = 'status-concluido'; $statusLabel = '📌 Concluído'; }
                     ?>
                     <span class="status <?php echo $statusClass; ?>"><?php echo $statusLabel; ?></span>
                 </div>
@@ -1018,21 +514,11 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
                     <span class="label"><i class="fas fa-tag"></i> Tipo</span>
                     <span class="value">
                         <?php
-                            $tipoLabels = [
-                                'curso_tecnico' => 'Técnico',
-                                'curso_agil' => 'Ágil',
-                                'pos_graduacao' => 'Pós-graduação'
-                            ];
-                            $tipoClass = [
-                                'curso_tecnico' => 'badge-tipo-tecnico',
-                                'curso_agil' => 'badge-tipo-agil',
-                                'pos_graduacao' => 'badge-tipo-pos'
-                            ];
+                            $tipoLabels = ['curso_tecnico' => 'Técnico', 'curso_agil' => 'Ágil', 'pos_graduacao' => 'Pós-graduação'];
+                            $tipoClass = ['curso_tecnico' => 'badge-tipo-tecnico', 'curso_agil' => 'badge-tipo-agil', 'pos_graduacao' => 'badge-tipo-pos'];
                             $tipo = $curso['tipo_curso'] ?? '';
                         ?>
-                        <span class="badge-tipo <?php echo $tipoClass[$tipo] ?? ''; ?>">
-                            <?php echo $tipoLabels[$tipo] ?? $tipo; ?>
-                        </span>
+                        <span class="badge-tipo <?php echo $tipoClass[$tipo] ?? ''; ?>"><?php echo $tipoLabels[$tipo] ?? $tipo; ?></span>
                     </span>
                 </div>
                 <div class="curso-item">
@@ -1068,25 +554,15 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
                 </div>
             </div>
 
-            <!-- ============================================================
-            PROGRESSO
-            ============================================================ -->
             <div class="progresso-container">
                 <div class="progresso-header">
                     <span class="label"><i class="fas fa-chart-line"></i> Progresso do Curso</span>
                     <?php
                         $corClasse = 'verde';
                         $corPercentual = '';
-                        if ($percentualConclusao >= 80) {
-                            $corClasse = 'verde';
-                            $corPercentual = 'verde';
-                        } elseif ($percentualConclusao >= 40) {
-                            $corClasse = 'amarelo';
-                            $corPercentual = 'amarelo';
-                        } else {
-                            $corClasse = 'vermelho';
-                            $corPercentual = 'vermelho';
-                        }
+                        if ($percentualConclusao >= 80) { $corClasse = 'verde'; $corPercentual = 'verde'; }
+                        elseif ($percentualConclusao >= 40) { $corClasse = 'amarelo'; $corPercentual = 'amarelo'; }
+                        else { $corClasse = 'vermelho'; $corPercentual = 'vermelho'; }
                     ?>
                     <span class="percentual <?php echo $corPercentual; ?>"><?php echo number_format($percentualConclusao, 1); ?>%</span>
                 </div>
@@ -1104,9 +580,6 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
             </div>
         </div>
 
-        <!-- ============================================================
-        TABELA DE AULAS
-        ============================================================ -->
         <div class="table-wrapper">
             <div class="table-header">
                 <h3><i class="fas fa-list"></i> Grade de Aulas</h3>
@@ -1191,7 +664,6 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
                                 $turnoLabel = getTurnoLabel($turno);
                                 
                                 $diaStatus = getDiaStatus($dataAtual, $diasRecesso);
-                                
                                 $podeEditarAula = $pode_editar && $curso['status_curso'] === 'ativo' && !$diaStatus;
                                 
                                 $ultimaData = $dataAtual;

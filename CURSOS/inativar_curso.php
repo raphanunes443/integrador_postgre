@@ -6,6 +6,7 @@
 
 require_once __DIR__ . '/../conexao_banco.php';
 
+// 1. MIDDLEWARE DE VERIFICAÇÃO DE UNIDADE
 require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
 
 // ============================================================
@@ -28,6 +29,7 @@ if (!in_array($_SESSION['tipo_usuario'] ?? '', $tipos_permitidos)) {
 // ============================================================
 $id_cliente = getClienteId();
 $id_usuario = getUsuarioId();
+$id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
 // ============================================================
 // RECEBER O ID DO CURSO
@@ -40,19 +42,25 @@ if ($id <= 0) {
 }
 
 // ============================================================
-// VERIFICAR SE O CURSO EXISTE E PERTENCE AO CLIENTE
+// VERIFICAR SE O CURSO EXISTE, PERTENCE AO CLIENTE E À UNIDADE ATUAL
 // ============================================================
 try {
-    $sql_check = "SELECT id_curso, nome_curso, status_curso, id_cliente FROM cursos WHERE id_curso = :id AND id_cliente = :id_cliente";
+    $sql_check = "SELECT id_curso, nome_curso, status_curso, id_cliente 
+                  FROM cursos 
+                  WHERE id_curso = :id 
+                  AND id_cliente = :id_cliente 
+                  AND id_unidade = :id_unidade"; // TRAVA MULTI-TENANT
+                  
     $stmt_check = $conn->prepare($sql_check);
     $stmt_check->execute([
         ':id' => $id,
-        ':id_cliente' => $id_cliente
+        ':id_cliente' => $id_cliente,
+        ':id_unidade' => $id_unidade_usuario
     ]);
     $curso = $stmt_check->fetch();
 
     if (!$curso) {
-        setMessage('error', 'Curso não encontrado.');
+        setMessage('error', 'Curso não encontrado ou não pertence à unidade selecionada.');
         redirect('listar_cursos.php');
     }
 
@@ -68,11 +76,10 @@ try {
 }
 
 // ============================================================
-// FUNÇÃO PARA REMOVER AULAS DO CURSO (MODIFICADA)
+// FUNÇÃO PARA REMOVER AULAS DO CURSO
 // ============================================================
 function removerAulasDoCurso($conn, $id_curso, $id_cliente) {
     try {
-        // Buscar quantas aulas serão removidas
         $sqlContar = "SELECT COUNT(*) as total FROM cronograma WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
         $stmtContar = $conn->prepare($sqlContar);
         $stmtContar->execute([
@@ -81,7 +88,6 @@ function removerAulasDoCurso($conn, $id_curso, $id_cliente) {
         ]);
         $totalAulas = $stmtContar->fetchColumn();
         
-        // Remover todas as aulas do curso
         $sqlDelete = "DELETE FROM cronograma WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
         $stmtDelete = $conn->prepare($sqlDelete);
         $stmtDelete->execute([
@@ -108,9 +114,7 @@ function removerAulasDoCurso($conn, $id_curso, $id_cliente) {
 try {
     $conn->beginTransaction();
     
-    // ============================================================
-    // 1. CONTAR AULAS DO CURSO
-    // ============================================================
+    // 1. Contar e remover aulas
     $sqlContarAulas = "SELECT COUNT(*) as total FROM cronograma WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
     $stmtContarAulas = $conn->prepare($sqlContarAulas);
     $stmtContarAulas->execute([
@@ -119,12 +123,8 @@ try {
     ]);
     $totalAulas = $stmtContarAulas->fetchColumn();
     
-    // ============================================================
-    // 2. REMOVER TODAS AS AULAS DO CURSO
-    // ============================================================
     if ($totalAulas > 0) {
         $resultadoRemocao = removerAulasDoCurso($conn, $id, $id_cliente);
-        
         if (!$resultadoRemocao['success']) {
             throw new Exception($resultadoRemocao['message']);
         }
@@ -133,9 +133,7 @@ try {
         $aulasRemovidas = 0;
     }
     
-    // ============================================================
-    // 3. ATUALIZAR STATUS DO CURSO PARA INATIVO
-    // ============================================================
+    // 2. Atualizar status
     $sql = "UPDATE cursos SET status_curso = 'inativo' WHERE id_curso = :id AND id_cliente = :id_cliente";
     $stmt = $conn->prepare($sql);
     $stmt->execute([
@@ -143,24 +141,12 @@ try {
         ':id_cliente' => $id_cliente
     ]);
     
-    // ============================================================
-    // 4. REGISTRAR NO HISTÓRICO DO SISTEMA
-    // ============================================================
+    // 3. Histórico
     try {
         $sql_historico = "INSERT INTO historico_sistema (
-            id_funcionario,
-            tabela_afetada,
-            id_registro_afetado,
-            acao,
-            motivo,
-            ip_origem
+            id_funcionario, tabela_afetada, id_registro_afetado, acao, motivo, ip_origem
         ) VALUES (
-            :id_funcionario,
-            'cursos',
-            :id_registro,
-            'UPDATE',
-            :motivo,
-            :ip
+            :id_funcionario, 'cursos', :id_registro, 'UPDATE', :motivo, :ip
         )";
         $stmt_historico = $conn->prepare($sql_historico);
         $stmt_historico->execute([
@@ -170,17 +156,13 @@ try {
             ':ip' => $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0'
         ]);
     } catch (PDOException $e) {
-        // Não interrompe o processo se falhar o histórico
         error_log('Erro ao registrar inativação: ' . $e->getMessage());
     }
     
     $conn->commit();
     
-    // ============================================================
-    // 5. MONTAR MENSAGEM DE SUCESSO
-    // ============================================================
+    // 4. Mensagem
     $mensagem = "Curso <strong>" . htmlspecialchars($curso['nome_curso']) . "</strong> inativado com sucesso!";
-    
     if ($aulasRemovidas > 0) {
         $mensagem .= " <br>📅 <strong>{$aulasRemovidas} aula(s)</strong> foram removidas permanentemente do banco de dados.";
         $mensagem .= " <br>🔄 As salas foram automaticamente liberadas para outros agendamentos.";
@@ -207,3 +189,4 @@ try {
 // ============================================================
 redirect('listar_cursos.php');
 exit;
+?>

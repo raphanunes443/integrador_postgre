@@ -12,6 +12,8 @@ if (session_status() === PHP_SESSION_NONE) {
 // ============================================================
 require_once __DIR__ . '/../conexao_banco.php';
 
+require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
+
 // ============================================================
 // CONFIGURAÇÃO DE FUSO HORÁRIO DA UNIDADE
 // ============================================================

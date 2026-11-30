@@ -10,6 +10,9 @@
 session_start();
 require_once __DIR__ . '/../conexao_banco.php';
 
+// 1. MIDDLEWARE DE VERIFICAÇÃO DE UNIDADE
+require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
+
 // ============================================================
 // VERIFICAR LOGIN (NOVO SISTEMA)
 // ============================================================
@@ -50,29 +53,24 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" || $_SERVER["REQUEST_METHOD"] == "GET")
     
     try {
         // ============================================================
-        // VERIFICAR SE A SALA PERTENCE AO CLIENTE
+        // VERIFICAR SE A SALA PERTENCE AO CLIENTE E À UNIDADE SELECIONADA
         // ============================================================
         $sqlCheck = "SELECT id_sala, id_unidade, numero_sala, tipo_sala 
                      FROM salas 
                      WHERE id_sala = :id_sala 
-                     AND id_cliente = :id_cliente";
+                     AND id_cliente = :id_cliente
+                     AND id_unidade = :id_unidade"; // TRAVA DE SEGURANÇA MULTI-TENANT
+                     
         $stmtCheck = $conn->prepare($sqlCheck);
         $stmtCheck->execute([
             ':id_sala' => $id_sala,
-            ':id_cliente' => $id_cliente
+            ':id_cliente' => $id_cliente,
+            ':id_unidade' => $id_unidade_usuario
         ]);
         $sala = $stmtCheck->fetch(PDO::FETCH_ASSOC);
         
         if (!$sala) {
-            setMessage('error', 'Sala não encontrada ou não pertence à sua organização.');
-            redirect('listar_salas.php');
-        }
-        
-        // ============================================================
-        // VERIFICAR SE O GERENTE TEM PERMISSÃO PARA EXCLUIR ESTA SALA
-        // ============================================================
-        if ($tipo_usuario === 'gerente' && $sala['id_unidade'] != $id_unidade_usuario) {
-            setMessage('error', 'Você não tem permissão para excluir esta sala.');
+            setMessage('error', 'Sala não encontrada ou não pertence à unidade selecionada.');
             redirect('listar_salas.php');
         }
         

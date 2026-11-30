@@ -6,6 +6,8 @@
 
 require_once __DIR__ . '/../conexao_banco.php';
 
+require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
+
 // ============================================================
 // VERIFICAR PERMISSÃO (NOVO SISTEMA)
 // ============================================================

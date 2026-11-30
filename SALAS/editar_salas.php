@@ -7,6 +7,9 @@
 
 require_once __DIR__ . '/../conexao_banco.php';
 
+// 1. MIDDLEWARE DE VERIFICAÇÃO DE UNIDADE
+require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
+
 // ============================================================
 // VERIFICAR PERMISSÃO (NOVO SISTEMA)
 // ============================================================
@@ -28,21 +31,6 @@ $id_cliente = getClienteId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
-// Se não tiver unidade definida, buscar a primeira unidade do cliente
-if ($id_unidade_usuario == 0 || $id_unidade_usuario === null) {
-    try {
-        $stmt = $conn->prepare("SELECT id_unidade FROM unidades WHERE id_cliente = ? ORDER BY id_unidade LIMIT 1");
-        $stmt->execute([$id_cliente]);
-        $unidade = $stmt->fetch();
-        if ($unidade) {
-            $id_unidade_usuario = $unidade['id_unidade'];
-            $_SESSION['usuario_unidade'] = $id_unidade_usuario;
-        }
-    } catch (PDOException $e) {
-        $id_unidade_usuario = 0;
-    }
-}
-
 $id_sala = isset($_GET['id']) ? (int)$_GET['id'] : 0;
 if ($id_sala <= 0) {
     setMessage('error', 'ID da sala inválido.');
@@ -50,7 +38,7 @@ if ($id_sala <= 0) {
 }
 
 // ============================================================
-// FUNÇÃO PARA VERIFICAR E ATUALIZAR STATUS DE MANUTENÇÃO (MODIFICADA)
+// FUNÇÃO PARA VERIFICAR E ATUALIZAR STATUS DE MANUTENÇÃO
 // ============================================================
 function atualizarStatusManutencao($conn, $id_sala, $id_cliente) {
     try {
@@ -95,19 +83,22 @@ function atualizarStatusManutencao($conn, $id_sala, $id_cliente) {
 }
 
 // ============================================================
-// BUSCAR DADOS ATUAIS DA SALA (FILTRADOS POR CLIENTE)
+// BUSCAR DADOS ATUAIS DA SALA (FILTRADOS POR CLIENTE E UNIDADE)
 // ============================================================
 try {
     atualizarStatusManutencao($conn, $id_sala, $id_cliente);
     
-    $stmt = $conn->prepare("SELECT * FROM salas WHERE id_sala = :id AND id_cliente = :id_cliente");
+    // ADICIONADO: Verificação se a sala pertence à unidade selecionada no momento
+    $stmt = $conn->prepare("SELECT * FROM salas WHERE id_sala = :id AND id_cliente = :id_cliente AND id_unidade = :id_unidade");
     $stmt->execute([
         ':id' => $id_sala,
-        ':id_cliente' => $id_cliente
+        ':id_cliente' => $id_cliente,
+        ':id_unidade' => $id_unidade_usuario
     ]);
     $sala = $stmt->fetch(PDO::FETCH_ASSOC);
+    
     if (!$sala) {
-        setMessage('error', 'Sala não encontrada.');
+        setMessage('error', 'Sala não encontrada ou não pertence à unidade selecionada.');
         redirect('listar_salas.php');
     }
 } catch (PDOException $e) {
@@ -155,7 +146,7 @@ try {
 }
 
 // ============================================================
-// FUNÇÃO PARA MARCAR AULAS COMO AGUARDANDO (MODIFICADA)
+// FUNÇÕES DE APOIO DE MANUTENÇÃO
 // ============================================================
 function marcarAulasAguardando($conn, $id_sala, $id_cliente, $data_inicio, $data_fim) {
     try {
@@ -206,9 +197,6 @@ function marcarAulasAguardando($conn, $id_sala, $id_cliente, $data_inicio, $data
     }
 }
 
-// ============================================================
-// FUNÇÃO PARA REVERTER AULAS DE AGUARDANDO PARA AGENDADA (MODIFICADA)
-// ============================================================
 function reverterAulasAguardando($conn, $id_sala, $id_cliente, $data_inicio, $data_fim) {
     try {
         $sqlBuscar = "SELECT id_aula, data_aula, id_curso, horario_inicio, horario_fim 
@@ -258,9 +246,6 @@ function reverterAulasAguardando($conn, $id_sala, $id_cliente, $data_inicio, $da
     }
 }
 
-// ============================================================
-// FUNÇÃO PARA ATUALIZAR AULAS QUANDO SALA FICA INATIVA (MODIFICADA)
-// ============================================================
 function atualizarAulasParaAguardandoRemarcacao($conn, $id_sala, $id_cliente, $status_anterior, $status_novo) {
     try {
         if ($status_novo === 'inativa' && $status_anterior !== 'inativa') {
@@ -312,49 +297,14 @@ function atualizarAulasParaAguardandoRemarcacao($conn, $id_sala, $id_cliente, $s
 }
 
 // ============================================================
-// FUNÇÃO PARA RECALCULAR DATA DE FIM DO CURSO (MODIFICADA)
-// ============================================================
-function recalcularDataFimCurso($conn, $id_curso, $id_cliente) {
-    try {
-        $sql = "SELECT MAX(data_aula) as ultima_data FROM cronograma 
-                WHERE id_curso = :id_curso 
-                AND id_cliente = :id_cliente
-                AND status_aula NOT IN ('cancelada')";
-        $stmt = $conn->prepare($sql);
-        $stmt->execute([
-            ':id_curso' => $id_curso,
-            ':id_cliente' => $id_cliente
-        ]);
-        $resultado = $stmt->fetch(PDO::FETCH_ASSOC);
-
-        if ($resultado && $resultado['ultima_data']) {
-            $sqlUpdate = "UPDATE cursos SET data_fim_curso_calculada = :data_fim 
-                          WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
-            $stmtUpdate = $conn->prepare($sqlUpdate);
-            $stmtUpdate->execute([
-                ':data_fim' => $resultado['ultima_data'],
-                ':id_curso' => $id_curso,
-                ':id_cliente' => $id_cliente
-            ]);
-        }
-        return true;
-    } catch (PDOException $e) {
-        return false;
-    }
-}
-
-// ============================================================
 // PROCESSAR EDIÇÃO DA SALA
 // ============================================================
 $erro = '';
 $sucesso = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['acao_manutencao']) && !isset($_POST['acao_finalizar_manutencao']) && !isset($_POST['acao_cancelar_manutencao'])) {
-    if ($tipo_usuario === 'gerente') {
-        $id_unidade = $id_unidade_usuario;
-    } else {
-        $id_unidade = (int)($_POST['id_unidade'] ?? 0);
-    }
+    // ADICIONADO: Força o id_unidade da sessão, ignorando o que vem do POST
+    $id_unidade = $id_unidade_usuario; 
     
     $numero       = trim($_POST['numero'] ?? '');
     $andar        = trim($_POST['andar'] ?? '');
@@ -376,14 +326,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['acao_manutencao']) &
         try {
             $conn->beginTransaction();
 
-            $check = $conn->prepare("SELECT COUNT(*) FROM salas WHERE numero_sala = :numero AND id_cliente = :id_cliente AND id_sala != :id");
+            // A validação de número duplicado agora considera a unidade
+            $check = $conn->prepare("SELECT COUNT(*) FROM salas WHERE numero_sala = :numero AND id_cliente = :id_cliente AND id_unidade = :id_unidade AND id_sala != :id");
             $check->execute([
                 ':numero' => $numero,
                 ':id_cliente' => $id_cliente,
+                ':id_unidade' => $id_unidade,
                 ':id' => $id_sala
             ]);
             if ($check->fetchColumn() > 0) {
-                $erro = 'Já existe uma sala cadastrada com este número nesta organização.';
+                $erro = 'Já existe uma sala cadastrada com este número nesta unidade.';
                 $conn->rollBack();
             } else {
                 $sql = "UPDATE salas SET 
@@ -441,12 +393,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['acao_manutencao']) &
                 $conn->commit();
 
                 $sucesso = '✅ Sala atualizada com sucesso!';
-                if (!empty($mensagemInativar)) {
-                    $sucesso .= ' ' . $mensagemInativar;
-                }
-                if (!empty($mensagemReativar)) {
-                    $sucesso .= ' ' . $mensagemReativar;
-                }
+                if (!empty($mensagemInativar)) $sucesso .= ' ' . $mensagemInativar;
+                if (!empty($mensagemReativar)) $sucesso .= ' ' . $mensagemReativar;
 
                 $sala = array_merge($sala, [
                     'id_unidade'     => $id_unidade,
@@ -477,7 +425,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['acao_manutencao']) &
 }
 
 // ============================================================
-// PROCESSAR MANUTENÇÃO (MODIFICADO)
+// PROCESSAR MANUTENÇÃO
 // ============================================================
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao_manutencao'])) {
     $turnos = $_POST['turnos_manut'] ?? [];
@@ -535,7 +483,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao_manutencao'])) {
                 $sala['status_sala'] = 'manutencao';
             }
             
-            // MENSAGEM FORMATADA CORRETAMENTE COM QUEBRAS DE LINHA
             $sucesso = "✅ <strong>Manutenção registrada com sucesso!</strong><br>";
             $sucesso .= "Período: " . date('d/m/Y', strtotime($data_inicio)) . " a " . date('d/m/Y', strtotime($data_fim)) . "." . $mensagemAulas . "<br><br>";
             
@@ -564,7 +511,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao_manutencao'])) {
 }
 
 // ============================================================
-// PROCESSAR FINALIZAÇÃO DA MANUTENÇÃO (MODIFICADO)
+// PROCESSAR FINALIZAÇÃO DA MANUTENÇÃO
 // ============================================================
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao_finalizar_manutencao'])) {
     $id_manutencao = (int)($_POST['id_manutencao'] ?? 0);
@@ -634,7 +581,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao_finalizar_manute
 }
 
 // ============================================================
-// PROCESSAR CANCELAMENTO DA MANUTENÇÃO (MODIFICADO)
+// PROCESSAR CANCELAMENTO DA MANUTENÇÃO
 // ============================================================
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao_cancelar_manutencao'])) {
     $id_manutencao = (int)($_POST['id_manutencao'] ?? 0);
@@ -807,7 +754,6 @@ if ($message && $message['tipo'] === 'error') {
     <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600;14..32,700&display=swap" rel="stylesheet"/>
 
     <style>
-        /* MANTIDO O MESMO CSS DO SEU ARQUIVO ORIGINAL */
         /* ============================================================
         CSS COMPLETO MANTIDO
         ============================================================ */
@@ -1145,9 +1091,6 @@ if ($message && $message['tipo'] === 'error') {
             border-top: 1px solid #f0f4fb;
         }
 
-        /* ============================================================
-           CORREÇÃO DO LAYOUT DOS ALERTS
-        ============================================================ */
         .alert {
             padding: 16px 20px;
             border-radius: 12px;
@@ -1155,13 +1098,13 @@ if ($message && $message['tipo'] === 'error') {
             font-weight: 500;
             margin-bottom: 18px;
             display: flex;
-            align-items: flex-start; /* Alinha o ícone no topo */
+            align-items: flex-start;
             gap: 12px;
-            line-height: 1.5; /* Melhora o espaçamento entre as linhas */
+            line-height: 1.5;
         }
         .alert i {
             font-size: 20px;
-            margin-top: 2px; /* Ajuste fino para alinhar com a primeira linha */
+            margin-top: 2px;
             flex-shrink: 0;
         }
         .alert-content {
@@ -1489,24 +1432,13 @@ if ($message && $message['tipo'] === 'error') {
             <form method="POST" action="">
                 <div class="form-group">
                     <label for="id_unidade">Unidade <span class="required">*</span></label>
-                    <?php if ($tipo_usuario === 'admin_cliente'): ?>
-                        <select name="id_unidade" id="id_unidade" required>
-                            <option value="">Selecione a unidade</option>
-                            <?php foreach ($unidades as $uni): ?>
-                                <option value="<?php echo $uni['id_unidade']; ?>" 
-                                    <?php echo ($uni['id_unidade'] == $sala['id_unidade']) ? 'selected' : ''; ?>>
-                                    <?php echo htmlspecialchars($uni['nome_unidade']); ?>
-                                </option>
-                            <?php endforeach; ?>
-                        </select>
-                    <?php else: ?>
-                        <div class="unidade-disabled">
-                            <i class="fas fa-building"></i>
-                            <?php echo htmlspecialchars($nomeUnidadeAtual); ?>
-                            <input type="hidden" name="id_unidade" value="<?php echo $sala['id_unidade']; ?>">
-                        </div>
-                        <small><i class="fas fa-lock"></i> Unidade travada de acordo com seu vínculo como coordenador.</small>
-                    <?php endif; ?>
+                    <!-- ALTERADO: Trava a unidade para TODOS os tipos de usuário, conforme a sessão -->
+                    <div class="unidade-disabled">
+                        <i class="fas fa-building"></i>
+                        <?php echo htmlspecialchars($nomeUnidadeAtual); ?>
+                        <input type="hidden" name="id_unidade" value="<?php echo $sala['id_unidade']; ?>">
+                    </div>
+                    <small><i class="fas fa-lock"></i> Unidade travada de acordo com a seleção atual no menu.</small>
                 </div>
 
                 <div class="form-row">

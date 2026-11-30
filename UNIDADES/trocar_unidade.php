@@ -1,54 +1,28 @@
 <?php
 // ============================================================
-// ARQUIVO: trocar_unidade.php
-// FUNÇÃO: Resetar a unidade selecionada na sessão e redirecionar
+// ARQUIVO: UNIDADES/trocar_unidade.php
 // ============================================================
+
+// Garante que nenhum HTML ou espaço em branco seja enviado antes do JSON
+if (ob_get_level()) {
+    ob_end_clean();
+}
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-// ============================================================
-// VERIFICAR SE O USUÁRIO ESTÁ LOGADO
-// ============================================================
-if (!isset($_SESSION['usuario_id'])) {
-    header('Location: AUTENTIFICACAO_ACESSO/realizar_login.php');
-    exit;
-}
+header('Content-Type: application/json; charset=utf-8');
 
-// ============================================================
-// VERIFICAR SE O USUÁRIO É ADMINISTRADOR
-// ============================================================
-if ($_SESSION['usuario_cargo'] !== 'administrador') {
-    $_SESSION['erro'] = 'Acesso negado. Apenas administradores podem trocar de unidade.';
-    header('Location: AUTENTIFICACAO_ACESSO/dashboard.php');
-    exit;
-}
+$id_unidade = isset($_POST['id_unidade']) ? intval($_POST['id_unidade']) : 0;
 
-// ============================================================
-// RECEBER PARA ONDE REDIRECIONAR
-// ============================================================
-$redirect = $_GET['redirect'] ?? '';
-
-// ============================================================
-// REMOVER AS UNIDADES SELECIONADAS DA SESSÃO
-// ============================================================
-unset($_SESSION['unidade_selecionada_admin']);        // Para Mapa de Salas
-unset($_SESSION['unidade_selecionada_admin_salas']);  // Para Listar Salas
-
-// ============================================================
-// DEFINIR PÁGINA DE REDIRECIONAMENTO
-// ============================================================
-if ($redirect === 'listar_salas.php') {
-    header('Location: SALAS/listar_salas.php');
-} elseif ($redirect === 'mapa_salas_dia.php') {
-    header('Location: MAPA/mapa_salas_dia.php');  // ← CORRIGIDO: pasta MAPA
-} elseif ($redirect === 'listar_aulas_dia.php') {
-    header('Location: CRONOGRAMA_AULAS/listar_aulas_dia.php');
-}elseif($redirect === 'mapa_sala.php'){
-    header('Location: MAPA/mapa_sala.php');
+if ($id_unidade > 0) {
+    // SALVA NA SESSÃO COM O NOME CORRETO
+    $_SESSION['usuario_unidade'] = $id_unidade;
+    
+    echo json_encode(['success' => true, 'message' => 'Sucesso']);
 } else {
-    header('Location: AUTENTIFICACAO_ACESSO/dashboard.php');
+    echo json_encode(['success' => false, 'message' => 'ID inválido']);
 }
 exit;
 ?>

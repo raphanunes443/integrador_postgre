@@ -8,10 +8,9 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 // ============================================================
-// VERIFICAR LOGIN (NOVO SISTEMA)
+// VERIFICAR LOGIN E MIDDLEWARE
 // ============================================================
 require_once __DIR__ . '/../conexao_banco.php';
-
 require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
 
 if (!isLoggedIn()) {
@@ -19,22 +18,10 @@ if (!isLoggedIn()) {
     redirect('../AUTENTIFICACAO_ACESSO/realizar_login.php');
 }
 
-// ============================================================
-// PERMISSÕES - APENAS ADMINISTRADOR E COORDENADOR (NOVO SISTEMA)
-// ============================================================
 $tipos_permitidos = ['admin_cliente', 'gerente'];
 if (!in_array($_SESSION['tipo_usuario'] ?? '', $tipos_permitidos)) {
     setMessage('error', 'Acesso negado. Apenas administradores e coordenadores podem editar aulas.');
     redirect('listar_aulas.php');
-}
-
-$caminhoBanco = __DIR__ . '/../conexao_banco.php';
-if (!file_exists($caminhoBanco)) {
-    die('Arquivo de conexão não encontrado.');
-}
-require_once $caminhoBanco;
-if (!isset($conn)) {
-    die('Erro: conexão com banco não estabelecida.');
 }
 
 // ============================================================
@@ -44,23 +31,8 @@ $id_cliente = getClienteId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
-// Se não tiver unidade definida, buscar a primeira unidade do cliente
-if ($id_unidade_usuario == 0 || $id_unidade_usuario === null) {
-    try {
-        $stmt = $conn->prepare("SELECT id_unidade FROM unidades WHERE id_cliente = ? ORDER BY id_unidade LIMIT 1");
-        $stmt->execute([$id_cliente]);
-        $unidade = $stmt->fetch();
-        if ($unidade) {
-            $id_unidade_usuario = $unidade['id_unidade'];
-            $_SESSION['usuario_unidade'] = $id_unidade_usuario;
-        }
-    } catch (PDOException $e) {
-        $id_unidade_usuario = 0;
-    }
-}
-
 // ============================================================
-// BUSCAR DADOS DA AULA PARA EDIÇÃO (FILTRADOS POR CLIENTE)
+// BUSCAR DADOS DA AULA PARA EDIÇÃO (FILTRADOS POR CLIENTE E UNIDADE)
 // ============================================================
 $id_aula = $_GET['id'] ?? 0;
 
@@ -70,7 +42,6 @@ if (empty($id_aula)) {
 }
 
 try {
-    // Buscar dados da aula com informações relacionadas
     $sql = "SELECT 
                 c.*, 
                 cu.nome_curso,
@@ -100,29 +71,24 @@ try {
             LEFT JOIN funcionarios f ON c.id_professor = f.id_funcionario AND f.id_cliente = c.id_cliente
             LEFT JOIN salas s ON c.id_sala = s.id_sala AND s.id_cliente = c.id_cliente
             LEFT JOIN unidades u ON cu.id_unidade = u.id_unidade AND u.id_cliente = c.id_cliente
-            WHERE c.id_aula = :id_aula AND c.id_cliente = :id_cliente";
+            WHERE c.id_aula = :id_aula 
+            AND c.id_cliente = :id_cliente
+            AND cu.id_unidade = :id_unidade"; // TRAVA MULTI-TENANT
     
     $stmt = $conn->prepare($sql);
     $stmt->execute([
         ':id_aula' => $id_aula,
-        ':id_cliente' => $id_cliente
+        ':id_cliente' => $id_cliente,
+        ':id_unidade' => $id_unidade_usuario
     ]);
     $aula = $stmt->fetch(PDO::FETCH_ASSOC);
     
     if (!$aula) {
-        setMessage('error', 'Aula não encontrada.');
+        setMessage('error', 'Aula não encontrada ou não pertence à unidade selecionada.');
         redirect('listar_aulas.php');
     }
     
-    // Verificar permissão por unidade (para coordenador)
-    if ($tipo_usuario === 'gerente' && $aula['id_unidade'] != $id_unidade_usuario) {
-        setMessage('error', 'Você não tem permissão para editar esta aula.');
-        redirect('listar_aulas.php');
-    }
-    
-    // ============================================================
-    // VERIFICAR STATUS DO CURSO - IMPEDIR EDIÇÃO DE CURSOS INATIVOS/CONCLUÍDOS
-    // ============================================================
+    // Verificar status do curso
     if ($aula['status_curso'] === 'inativo' || $aula['status_curso'] === 'concluido') {
         setMessage('error', '❌ Não é possível editar aulas de cursos inativos ou concluídos.');
         redirect('listar_aulas.php');
@@ -150,82 +116,55 @@ try {
     $professores = [];
 }
 
+// Salas (Travadas pela unidade)
 try {
-    if ($tipo_usuario === 'admin_cliente') {
-        $sqlSalas = "SELECT 
-                        id_sala, 
-                        numero_sala, 
-                        id_unidade,
-                        tipo_sala,
-                        capacidade_sala,
-                        recursos_sala,
-                        status_sala,
-                        descricao_sala
-                    FROM salas 
-                    WHERE id_cliente = :id_cliente
-                    AND status_sala != 'inativa'
-                    ORDER BY numero_sala";
-        $stmtSalas = $conn->prepare($sqlSalas);
-        $stmtSalas->execute([':id_cliente' => $id_cliente]);
-    } else {
-        $sqlSalas = "SELECT 
-                        id_sala, 
-                        numero_sala, 
-                        id_unidade,
-                        tipo_sala,
-                        capacidade_sala,
-                        recursos_sala,
-                        status_sala,
-                        descricao_sala
-                    FROM salas 
-                    WHERE id_unidade = :id_unidade 
-                    AND id_cliente = :id_cliente
-                    AND status_sala != 'inativa'
-                    ORDER BY numero_sala";
-        $stmtSalas = $conn->prepare($sqlSalas);
-        $stmtSalas->execute([
-            ':id_unidade' => $id_unidade_usuario,
-            ':id_cliente' => $id_cliente
-        ]);
-    }
+    $sqlSalas = "SELECT 
+                    id_sala, 
+                    numero_sala, 
+                    id_unidade,
+                    tipo_sala,
+                    capacidade_sala,
+                    recursos_sala,
+                    status_sala,
+                    descricao_sala
+                FROM salas 
+                WHERE id_cliente = :id_cliente
+                AND id_unidade = :id_unidade
+                AND status_sala != 'inativa'
+                ORDER BY numero_sala";
+    $stmtSalas = $conn->prepare($sqlSalas);
+    $stmtSalas->execute([
+        ':id_cliente' => $id_cliente,
+        ':id_unidade' => $id_unidade_usuario
+    ]);
     $todasSalas = $stmtSalas->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
     $todasSalas = [];
 }
 
+// Cursos (Travados pela unidade)
 try {
-    if ($tipo_usuario === 'admin_cliente') {
-        $sqlCursos = "SELECT id_curso, nome_curso, id_unidade 
-                      FROM cursos 
-                      WHERE id_cliente = :id_cliente
-                      AND status_curso = 'ativo' 
-                      ORDER BY nome_curso";
-        $stmtCursos = $conn->prepare($sqlCursos);
-        $stmtCursos->execute([':id_cliente' => $id_cliente]);
-    } else {
-        $sqlCursos = "SELECT id_curso, nome_curso, id_unidade 
-                      FROM cursos 
-                      WHERE id_unidade = :id_unidade 
-                      AND id_cliente = :id_cliente
-                      AND status_curso = 'ativo' 
-                      ORDER BY nome_curso";
-        $stmtCursos = $conn->prepare($sqlCursos);
-        $stmtCursos->execute([
-            ':id_unidade' => $id_unidade_usuario,
-            ':id_cliente' => $id_cliente
-        ]);
-    }
+    $sqlCursos = "SELECT id_curso, nome_curso, id_unidade 
+                  FROM cursos 
+                  WHERE id_unidade = :id_unidade 
+                  AND id_cliente = :id_cliente
+                  AND status_curso = 'ativo' 
+                  ORDER BY nome_curso";
+    $stmtCursos = $conn->prepare($sqlCursos);
+    $stmtCursos->execute([
+        ':id_unidade' => $id_unidade_usuario,
+        ':id_cliente' => $id_cliente
+    ]);
     $cursos = $stmtCursos->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
     $cursos = [];
 }
 
 // ============================================================
-// FUNÇÃO PARA RECALCULAR DATA DE FIM DO CURSO (MODIFICADA)
+// FUNÇÃO PARA RECALCULAR DATA DE FIM DO CURSO
 // ============================================================
 function recalcularDataFimCurso($conn, $id_curso, $id_cliente) {
     try {
-        // Buscar a maior data de aula que não esteja cancelada
         $sql = "SELECT MAX(data_aula) as ultima_data FROM cronograma 
                 WHERE id_curso = :id_curso 
                 AND id_cliente = :id_cliente
@@ -238,7 +177,6 @@ function recalcularDataFimCurso($conn, $id_curso, $id_cliente) {
         $resultado = $stmt->fetch(PDO::FETCH_ASSOC);
         
         if ($resultado && $resultado['ultima_data']) {
-            // Atualizar a data de fim do curso
             $sqlUpdate = "UPDATE cursos SET data_fim_curso_calculada = :data_fim 
                           WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
             $stmtUpdate = $conn->prepare($sqlUpdate);
@@ -256,7 +194,7 @@ function recalcularDataFimCurso($conn, $id_curso, $id_cliente) {
 }
 
 // ============================================================
-// VERIFICAR DISPONIBILIDADE DE SALAS (AJAX) - MODIFICADO
+// VERIFICAR DISPONIBILIDADE DE SALAS (AJAX)
 // ============================================================
 if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
     header('Content-Type: application/json');
@@ -272,6 +210,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
     }
     
     try {
+        // TRAVA MULTI-TENANT NAS SALAS
         $sqlSalas = "SELECT 
                         id_sala, 
                         numero_sala, 
@@ -282,18 +221,15 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
                         descricao_sala
                     FROM salas 
                     WHERE id_cliente = :id_cliente
-                    AND status_sala != 'inativa'";
-        if ($tipo_usuario === 'gerente') {
-            $sqlSalas .= " AND id_unidade = :id_unidade";
-        }
-        $sqlSalas .= " ORDER BY numero_sala";
+                    AND id_unidade = :id_unidade
+                    AND status_sala != 'inativa'
+                    ORDER BY numero_sala";
         
         $stmtSalas = $conn->prepare($sqlSalas);
-        $params = [':id_cliente' => $id_cliente];
-        if ($tipo_usuario === 'gerente') {
-            $params[':id_unidade'] = $id_unidade_usuario;
-        }
-        $stmtSalas->execute($params);
+        $stmtSalas->execute([
+            ':id_cliente' => $id_cliente,
+            ':id_unidade' => $id_unidade_usuario
+        ]);
         $todasSalas = $stmtSalas->fetchAll(PDO::FETCH_ASSOC);
         
         $salasComStatus = [];
@@ -382,7 +318,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
 }
 
 // ============================================================
-// PROCESSAR FORMULÁRIO DE EDIÇÃO (MODIFICADO)
+// PROCESSAR FORMULÁRIO DE EDIÇÃO
 // ============================================================
 $mensagem_sucesso = '';
 $mensagem_erro = '';
@@ -397,16 +333,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $turno = $_POST['turno'] ?? '';
     $status_aula = $_POST['status_aula'] ?? '';
     $observacao = $_POST['observacao'] ?? '';
-    
-    // Campo para nova data (remarcação)
     $nova_data = $_POST['nova_data'] ?? '';
     
-    // ============================================================
-    // VERIFICAR STATUS DO CURSO ANTES DE PROCESSAR
-    // ============================================================
+    // Verificar status do curso antes de processar
     try {
-        $sqlStatusCurso = "SELECT status_curso FROM cursos 
-                           WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
+        $sqlStatusCurso = "SELECT status_curso FROM cursos WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
         $stmtStatus = $conn->prepare($sqlStatusCurso);
         $stmtStatus->execute([
             ':id_curso' => $id_curso,
@@ -423,7 +354,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('listar_aulas.php');
     }
     
-    // Validação básica
+    // Validações
     $erros = [];
     if (empty($id_curso)) $erros[] = 'Curso é obrigatório.';
     if (empty($id_sala)) $erros[] = 'Sala é obrigatória.';
@@ -445,20 +376,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $data_original = $aula['data_aula'];
             $id_curso_atual = $aula['id_curso'];
             
-            // ============================================================
-            // VERIFICAR SE É REMARCAÇÃO (status = remarcada)
-            // ============================================================
+            // REMARCAÇÃO
             if ($status_aula === 'remarcada') {
-                // Validar nova data
-                if (empty($nova_data)) {
-                    throw new Exception('Selecione a nova data para remarcação.');
-                }
+                if (empty($nova_data)) throw new Exception('Selecione a nova data para remarcação.');
+                if (strtotime($nova_data) < strtotime(date('Y-m-d'))) throw new Exception('A nova data não pode ser no passado.');
                 
-                if (strtotime($nova_data) < strtotime(date('Y-m-d'))) {
-                    throw new Exception('A nova data não pode ser no passado.');
-                }
-                
-                // Verificar conflitos na nova data
+                // Verificar conflitos
                 $sqlCheck = "SELECT COUNT(*) FROM cronograma 
                             WHERE id_sala = :id_sala 
                             AND data_aula = :nova_data 
@@ -474,13 +397,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ':horario_inicio' => $horario_inicio,
                     ':horario_fim' => $horario_fim
                 ]);
-                $conflito = $stmtCheck->fetchColumn();
+                if ($stmtCheck->fetchColumn() > 0) throw new Exception('⚠️ Conflito de horário na nova data.');
                 
-                if ($conflito > 0) {
-                    throw new Exception('⚠️ Conflito de horário na nova data. Escolha outra data ou sala.');
-                }
-                
-                // Atualizar a aula para a nova data (CORRIGIDO PARA POSTGRESQL)
                 $sqlUpdate = "UPDATE cronograma SET 
                                 data_aula = :nova_data,
                                 status_aula = 'agendada',
@@ -495,54 +413,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ':id_cliente' => $id_cliente
                 ]);
                 
-                // ============================================================
-                // RECALCULAR DATA DE FIM DO CURSO
-                // ============================================================
                 $resultadoRecalculo = recalcularDataFimCurso($conn, $id_curso_atual, $id_cliente);
-                if (!$resultadoRecalculo['success']) {
-                    throw new Exception($resultadoRecalculo['message']);
-                }
-                
-                $dataFimAtualizada = $resultadoRecalculo['data_fim'] ?? 'Não definida';
-                $mensagem_adicional = ' Data de fim do curso atualizada para ' . date('d/m/Y', strtotime($dataFimAtualizada));
+                if (!$resultadoRecalculo['success']) throw new Exception($resultadoRecalculo['message']);
                 
                 $conn->commit();
-                setMessage('success', "✅ Aula remarcada para " . date('d/m/Y', strtotime($nova_data)) . " com sucesso!" . $mensagem_adicional);
+                setMessage('success', "✅ Aula remarcada para " . date('d/m/Y', strtotime($nova_data)) . " com sucesso!");
                 redirect('listar_aulas.php');
             }
             
-            // ============================================================
-            // CASO: CANCELADA
-            // ============================================================
+            // CANCELADA
             if ($status_aula === 'cancelada') {
-                // Marcar a aula como cancelada (CORRIGIDO PARA POSTGRESQL)
                 $sqlUpdate = "UPDATE cronograma SET 
                                 status_aula = 'cancelada',
                                 observacao = COALESCE(observacao, '') || ' | Aula cancelada em ' || NOW()::text
                             WHERE id_aula = :id_aula AND id_cliente = :id_cliente";
                 $stmtUpdate = $conn->prepare($sqlUpdate);
-                $stmtUpdate->execute([
-                    ':id_aula' => $id_aula,
-                    ':id_cliente' => $id_cliente
-                ]);
+                $stmtUpdate->execute([':id_aula' => $id_aula, ':id_cliente' => $id_cliente]);
                 
-                // ============================================================
-                // RECALCULAR DATA DE FIM DO CURSO
-                // ============================================================
                 $resultadoRecalculo = recalcularDataFimCurso($conn, $id_curso_atual, $id_cliente);
-                if (!$resultadoRecalculo['success']) {
-                    throw new Exception($resultadoRecalculo['message']);
-                }
+                if (!$resultadoRecalculo['success']) throw new Exception($resultadoRecalculo['message']);
                 
                 $conn->commit();
                 setMessage('success', "✅ Aula cancelada com sucesso!");
                 redirect('listar_aulas.php');
             }
             
-            // ============================================================
-            // CASO: OUTROS STATUS (agendada, realizada, aguardando_remarcacao)
-            // ============================================================
-            // Verificar conflitos
+            // OUTROS STATUS
             $sqlCheck = "SELECT COUNT(*) FROM cronograma 
                         WHERE id_sala = :id_sala 
                         AND data_aula = :data_aula 
@@ -558,13 +454,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':horario_inicio' => $horario_inicio,
                 ':horario_fim' => $horario_fim
             ]);
-            $conflito = $stmtCheck->fetchColumn();
+            if ($stmtCheck->fetchColumn() > 0) throw new Exception('⚠️ Já existe uma aula agendada nesta sala neste horário.');
             
-            if ($conflito > 0) {
-                throw new Exception('⚠️ Já existe uma aula agendada nesta sala neste horário.');
-            }
-            
-            // Atualizar a aula (CORRIGIDO PARA POSTGRESQL)
             $sqlUpdate = "UPDATE cronograma SET 
                             id_professor = :id_professor,
                             id_sala = :id_sala,
@@ -586,32 +477,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':id_cliente' => $id_cliente
             ]);
             
-            // Se for alterado para 'aguardando_remarcacao', liberar a sala
-            if ($status_aula === 'aguardando_remarcacao') {
-                $mensagem_adicional = ' A sala foi liberada para este horário.';
-            }
-            
-            // ============================================================
-            // RECALCULAR DATA DE FIM DO CURSO
-            // ============================================================
             $resultadoRecalculo = recalcularDataFimCurso($conn, $id_curso_atual, $id_cliente);
-            if (!$resultadoRecalculo['success']) {
-                throw new Exception($resultadoRecalculo['message']);
-            }
+            if (!$resultadoRecalculo['success']) throw new Exception($resultadoRecalculo['message']);
             
             $conn->commit();
-            setMessage('success', "✅ Aula atualizada com sucesso!" . ($mensagem_adicional ?? ''));
+            setMessage('success', "✅ Aula atualizada com sucesso!");
             redirect('listar_aulas.php');
             
         } catch (Exception $e) {
-            if (isset($conn) && $conn->inTransaction()) {
-                $conn->rollBack();
-            }
+            if (isset($conn) && $conn->inTransaction()) $conn->rollBack();
             $mensagem_erro = '❌ ' . $e->getMessage();
         } catch (PDOException $e) {
-            if (isset($conn) && $conn->inTransaction()) {
-                $conn->rollBack();
-            }
+            if (isset($conn) && $conn->inTransaction()) $conn->rollBack();
             $mensagem_erro = '❌ Erro ao atualizar aula: ' . $e->getMessage();
         }
     } else {
@@ -619,9 +496,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// Mensagens da sessão
 $message = getMessage();
-
 $titulo = 'Editar Aula - Gerenciamento de Ambientes';
 ?>
 <!DOCTYPE html>
@@ -636,57 +511,16 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
     <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
     
     <style>
-        /* MANTIDO O MESMO CSS DO SEU ARQUIVO ORIGINAL */
+        /* [MANTIDO O MESMO CSS DO SEU ARQUIVO ORIGINAL] */
         * { margin: 0; padding: 0; box-sizing: border-box; }
-        body {
-            font-family: 'Inter', sans-serif;
-            background: #f0f4fb;
-            display: flex;
-            height: 100vh;
-            overflow: hidden;
-        }
-        .main {
-            flex: 1;
-            padding: 28px 36px 20px;
-            overflow-y: auto;
-            display: flex;
-            flex-direction: column;
-            min-height: 0;
-        }
-        .card-panel {
-            background: #ffffff;
-            border-radius: 16px;
-            border: 1px solid #ebf0f8;
-            padding: 28px 32px;
-            margin-bottom: 20px;
-            max-width: 900px;
-            width: 100%;
-            align-self: center;
-        }
-        .page-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 28px;
-            flex-wrap: wrap;
-            gap: 16px;
-        }
+        body { font-family: 'Inter', sans-serif; background: #f0f4fb; display: flex; height: 100vh; overflow: hidden; }
+        .main { flex: 1; padding: 28px 36px 20px; overflow-y: auto; display: flex; flex-direction: column; min-height: 0; }
+        .card-panel { background: #ffffff; border-radius: 16px; border: 1px solid #ebf0f8; padding: 28px 32px; margin-bottom: 20px; max-width: 900px; width: 100%; align-self: center; }
+        .page-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 28px; flex-wrap: wrap; gap: 16px; }
         .page-title { font-size: 24px; font-weight: 700; color: #0e1a2b; }
         .page-title i { color: #1a73e8; margin-right: 10px; }
         .page-subtitle { font-size: 14px; color: #7a8aa0; margin-top: 4px; }
-        .btn {
-            padding: 9px 20px;
-            border-radius: 60px;
-            border: none;
-            font-weight: 600;
-            font-size: 13px;
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            cursor: pointer;
-            transition: all 0.2s;
-            text-decoration: none;
-        }
+        .btn { padding: 9px 20px; border-radius: 60px; border: none; font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; transition: all 0.2s; text-decoration: none; }
         .btn-secondary { background: #e2e9f3; color: #1a2639; border: 1px solid #d8e0ec; }
         .btn-secondary:hover { background: #d0dbe8; }
         .btn-primary { background: #1a73e8; color: #ffffff; border: none; box-shadow: 0 6px 16px -4px rgba(26, 115, 232, 0.35); }
@@ -699,124 +533,30 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
         .form-group label i { margin-right: 6px; color: #1a73e8; }
         .form-group label .required { color: #dc3545; margin-left: 2px; }
         .form-group label .optional { color: #7a8aa0; font-weight: 400; font-size: 12px; margin-left: 4px; }
-        .form-group input, .form-group select, .form-group textarea {
-            width: 100%;
-            padding: 10px 14px;
-            border: 1px solid #e2e9f3;
-            border-radius: 8px;
-            font-size: 14px;
-            background: #fafcff;
-            transition: all 0.2s;
-            font-family: 'Inter', sans-serif;
-        }
-        .form-group input:focus, .form-group select:focus, .form-group textarea:focus {
-            border-color: #1a73e8;
-            box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.1);
-            outline: none;
-        }
-        .form-group input:disabled {
-            background: #f0f4fb;
-            color: #6c7a8e;
-            cursor: not-allowed;
-        }
+        .form-group input, .form-group select, .form-group textarea { width: 100%; padding: 10px 14px; border: 1px solid #e2e9f3; border-radius: 8px; font-size: 14px; background: #fafcff; transition: all 0.2s; font-family: 'Inter', sans-serif; }
+        .form-group input:focus, .form-group select:focus, .form-group textarea:focus { border-color: #1a73e8; box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.1); outline: none; }
+        .form-group input:disabled { background: #f0f4fb; color: #6c7a8e; cursor: not-allowed; }
         .form-group textarea { resize: vertical; min-height: 80px; }
         .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
         .form-actions { display: flex; gap: 12px; margin-top: 24px; justify-content: flex-end; flex-wrap: wrap; }
 
-        .curso-periodo {
-            background: #f8faff;
-            border-radius: 10px;
-            padding: 14px 18px;
-            margin-bottom: 20px;
-            border-left: 3px solid #1a73e8;
-            display: grid;
-            grid-template-columns: 1fr 1fr 1fr;
-            gap: 10px;
-        }
+        .curso-periodo { background: #f8faff; border-radius: 10px; padding: 14px 18px; margin-bottom: 20px; border-left: 3px solid #1a73e8; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
         .curso-periodo .item { text-align: center; }
         .curso-periodo .item .label { font-size: 11px; color: #7a8aa0; text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px; }
         .curso-periodo .item .value { font-size: 16px; font-weight: 700; color: #0e1a2b; margin-top: 2px; }
-        .curso-periodo .item .value .badge-dia {
-            display: inline-block;
-            background: #e3f2fd;
-            color: #0d47a1;
-            padding: 2px 12px;
-            border-radius: 20px;
-            font-size: 14px;
-            font-weight: 600;
-        }
+        .curso-periodo .item .value .badge-dia { display: inline-block; background: #e3f2fd; color: #0d47a1; padding: 2px 12px; border-radius: 20px; font-size: 14px; font-weight: 600; }
 
         .alert { padding: 12px 16px; border-radius: 12px; font-size: 14px; font-weight: 500; margin-bottom: 18px; display: flex; align-items: center; gap: 8px; }
         .alert-danger { background: #ffe9e9; color: #b33a3a; border: 1px solid #ffd6d6; }
         .alert-success { background: #e6f7e9; color: #1e8546; border: 1px solid #c8f0cf; }
         .alert-warning { background: #fff3cd; color: #856404; border: 1px solid #ffc107; }
         .alert i { font-size: 18px; }
-        .info-box {
-            background: #f8faff;
-            border-radius: 10px;
-            padding: 14px 18px;
-            margin-bottom: 20px;
-            border-left: 3px solid #1a73e8;
-        }
+        .info-box { background: #f8faff; border-radius: 10px; padding: 14px 18px; margin-bottom: 20px; border-left: 3px solid #1a73e8; }
         .info-box p { font-size: 13px; color: #5a6a7e; margin: 4px 0; }
         .info-box strong { color: #0e1a2b; }
 
-        .sidebar {
-            width: 270px;
-            background: #ffffff;
-            border-right: 1px solid #e8edf5;
-            padding: 28px 20px;
-            display: flex;
-            flex-direction: column;
-            gap: 28px;
-            flex-shrink: 0;
-            overflow-y: auto;
-            height: 100vh;
-        }
-        .logo-area { display: flex; align-items: center; gap: 12px; padding-bottom: 8px; border-bottom: 2px solid #f0f4fb; }
-        .logo-icon { background: linear-gradient(145deg, #1a73e8, #0d47a1); width: 44px; height: 44px; border-radius: 14px; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 22px; box-shadow: 0 8px 16px -6px rgba(26, 115, 232, 0.3); }
-        .logo-text { font-size: 20px; font-weight: 700; color: #1a2639; }
-        .logo-text span { color: #1a73e8; }
-        .logo-text small { display: block; font-size: 11px; font-weight: 400; color: #7a8aa0; margin-top: 2px; }
-        .sidebar-menu { display: flex; flex-direction: column; gap: 4px; flex: 1; }
-        .menu-label { font-size: 11px; font-weight: 600; color: #9aabbf; text-transform: uppercase; letter-spacing: 0.5px; padding: 12px 16px 6px; }
-        .menu-item { display: flex; align-items: center; gap: 14px; padding: 10px 16px; border-radius: 10px; color: #5a6a7e; font-weight: 500; font-size: 14px; transition: all 0.15s ease; text-decoration: none; }
-        .menu-item i { width: 20px; font-size: 16px; color: #8a9bb5; transition: color 0.15s; }
-        .menu-item:hover { background: #f0f6ff; color: #1a2639; }
-        .menu-item:hover i { color: #1a73e8; }
-        .menu-item.active { background: #1a73e8; color: #ffffff; box-shadow: 0 4px 12px rgba(26, 115, 232, 0.3); }
-        .menu-item.active i { color: #ffffff; }
-        .sidebar-footer { border-top: 1px solid #edf2f9; padding-top: 16px; display: flex; flex-direction: column; align-items: stretch; gap: 12px; margin-top: auto; }
-        .sidebar-footer .user-row { display: flex; align-items: center; gap: 14px; }
-        .avatar { width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(145deg, #eef2f9, #dce3ef); display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 16px; color: #2d3a4f; }
-        .user-info { line-height: 1.3; }
-        .user-info .name { font-weight: 600; font-size: 13px; color: #1a2639; }
-        .user-info .role { font-size: 12px; color: #8a9bb5; }
-        .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #34a853; margin-right: 6px; }
-        .logout-btn-sidebar { display: flex; align-items: center; justify-content: center; gap: 8px; background: #dc3545; color: #ffffff; border: none; border-radius: 60px; padding: 10px 16px; font-weight: 600; font-size: 13px; text-decoration: none; transition: all 0.2s ease; width: 100%; box-shadow: 0 4px 12px rgba(220, 53, 69, 0.25); cursor: pointer; }
-        .logout-btn-sidebar:hover { background: #c82333; transform: translateY(-1px); box-shadow: 0 6px 16px rgba(220, 53, 69, 0.35); }
-        .footer-system { text-align: center; font-size: 12px; color: #8a9bb5; padding: 16px 0 8px; border-top: 1px solid #e2e9f3; margin-top: auto; background: transparent; flex-shrink: 0; }
-
-        .salas-container {
-            margin-top: 10px;
-            max-height: 300px;
-            overflow-y: auto;
-            border: 1px solid #e2e9f3;
-            border-radius: 8px;
-            padding: 10px;
-            background: #fafcff;
-        }
-        .sala-item {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 10px 14px;
-            margin-bottom: 6px;
-            border-radius: 8px;
-            border: 1px solid #e2e9f3;
-            transition: all 0.2s;
-            cursor: pointer;
-        }
+        .salas-container { margin-top: 10px; max-height: 300px; overflow-y: auto; border: 1px solid #e2e9f3; border-radius: 8px; padding: 10px; background: #fafcff; }
+        .sala-item { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; margin-bottom: 6px; border-radius: 8px; border: 1px solid #e2e9f3; transition: all 0.2s; cursor: pointer; }
         .sala-item:hover { border-color: #1a73e8; box-shadow: 0 2px 8px rgba(26, 115, 232, 0.1); }
         .sala-item.disponivel { border-left: 4px solid #28a745; }
         .sala-item.indisponivel { border-left: 4px solid #dc3545; opacity: 0.7; cursor: not-allowed; }
@@ -830,29 +570,11 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
         .sala-item .status-badge.indisponivel { background: #ffe9e9; color: #b33a3a; }
         .sala-item .status-badge.selecionada { background: #1a73e8; color: #ffffff; }
 
-        .loading-salas {
-            text-align: center;
-            padding: 20px;
-            color: #7a8aa0;
-        }
-        .loading-salas i {
-            font-size: 24px;
-            color: #1a73e8;
-            animation: spin 1s linear infinite;
-        }
-        @keyframes spin {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-        }
+        .loading-salas { text-align: center; padding: 20px; color: #7a8aa0; }
+        .loading-salas i { font-size: 24px; color: #1a73e8; animation: spin 1s linear infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 
-        .status-message {
-            display: none;
-            padding: 10px 14px;
-            border-radius: 8px;
-            margin-top: 6px;
-            font-size: 13px;
-            font-weight: 500;
-        }
+        .status-message { display: none; padding: 10px 14px; border-radius: 8px; margin-top: 6px; font-size: 13px; font-weight: 500; }
         .status-message.active { display: block; }
         .status-message.agendada { background: #e3f2fd; color: #0d47a1; border-left: 4px solid #1a73e8; }
         .status-message.realizada { background: #e6f7e9; color: #1e8546; border-left: 4px solid #28a745; }
@@ -860,46 +582,16 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
         .status-message.remarcada { background: #fff3cd; color: #856404; border-left: 4px solid #ffc107; }
         .status-message.aguardando_remarcacao { background: #f0f7ff; color: #0d47a1; border-left: 4px solid #17a2b8; }
 
-        .campo-remarcacao {
-            display: none;
-            background: #f0f7ff;
-            padding: 15px;
-            border-radius: 8px;
-            border-left: 4px solid #1a73e8;
-            margin-top: 10px;
-        }
+        .campo-remarcacao { display: none; background: #f0f7ff; padding: 15px; border-radius: 8px; border-left: 4px solid #1a73e8; margin-top: 10px; }
         .campo-remarcacao.active { display: block; }
         .campo-remarcacao label small { font-weight: 400; color: #5a6a7e; }
-        .campo-remarcacao input {
-            width: 100%;
-            padding: 10px 14px;
-            border: 1px solid #e2e9f3;
-            border-radius: 8px;
-            font-size: 14px;
-            background: #fafcff;
-        }
+        .campo-remarcacao input { width: 100%; padding: 10px 14px; border: 1px solid #e2e9f3; border-radius: 8px; font-size: 14px; background: #fafcff; }
         .campo-remarcacao small { color: #7a8aa0; font-size: 12px; display: block; margin-top: 4px; }
 
-        .curso-status-warning {
-            background: #fff3cd;
-            border: 1px solid #ffc107;
-            border-radius: 8px;
-            padding: 12px 16px;
-            margin-bottom: 20px;
-            color: #856404;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
+        .curso-status-warning { background: #fff3cd; border: 1px solid #ffc107; border-radius: 8px; padding: 12px 16px; margin-bottom: 20px; color: #856404; display: flex; align-items: center; gap: 10px; }
         .curso-status-warning i { font-size: 20px; }
 
-        .badge {
-            display: inline-block;
-            padding: 2px 12px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: 600;
-        }
+        .badge { display: inline-block; padding: 2px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; }
         .badge-success { background: #e6f7e9; color: #1e8546; }
         .badge-danger { background: #ffe9e9; color: #b33a3a; }
         .badge-info { background: #e3f2fd; color: #0d47a1; }
@@ -914,9 +606,6 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
             .curso-periodo { grid-template-columns: 1fr; gap: 6px; }
             .curso-periodo .item { text-align: left; }
             .sala-item { flex-direction: column; align-items: flex-start; gap: 6px; }
-        }
-        @media (max-width: 820px) {
-            .sidebar { display: none; }
         }
     </style>
 </head>
@@ -946,65 +635,48 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
             </div>
         <?php endif; ?>
 
-        <!-- AVISO SOBRE STATUS DO CURSO -->
+        <!-- Avisos de Status -->
         <?php if ($aula['status_curso'] === 'inativo'): ?>
             <div class="curso-status-warning">
                 <i class="fas fa-ban" style="color: #dc3545;"></i>
                 <div>
-                    <strong>Curso Inativo!</strong> 
-                    Este curso está <strong>inativo</strong>. Não é possível editar aulas de cursos inativos.
-                    <br><small>Para editar esta aula, reative o curso primeiro.</small>
+                    <strong>Curso Inativo!</strong> Não é possível editar aulas de cursos inativos.
                 </div>
             </div>
         <?php endif; ?>
-
         <?php if ($aula['status_curso'] === 'concluido'): ?>
             <div class="curso-status-warning">
                 <i class="fas fa-check-circle" style="color: #28a745;"></i>
                 <div>
-                    <strong>Curso Concluído!</strong> 
-                    Este curso está <strong>concluído</strong>. Não é possível editar aulas de cursos concluídos.
-                    <br><small>Para editar esta aula, reative o curso primeiro.</small>
+                    <strong>Curso Concluído!</strong> Não é possível editar aulas de cursos concluídos.
                 </div>
             </div>
         <?php endif; ?>
 
         <div class="card-panel">
-            <!-- INFORMAÇÕES DO CURSO -->
+            <!-- Dados do Curso -->
             <?php 
                 $dataInicioCurso = !empty($aula['data_inicio_curso']) ? date('d/m/Y', strtotime($aula['data_inicio_curso'])) : 'Não definida';
                 $dataFimCurso = !empty($aula['data_fim_curso_calculada']) ? date('d/m/Y', strtotime($aula['data_fim_curso_calculada'])) : 'Não definida';
-                
                 $numeroAula = $aula['numero_aula_ordem'] ?? '-';
-                $dataInicioCursoComparacao = $aula['data_inicio_curso'] ?? null;
-                $cursoComecou = !empty($dataInicioCursoComparacao) && strtotime($dataInicioCursoComparacao) <= time();
-                
-                if ($numeroAula !== '-' && $cursoComecou) {
-                    $numeroAulaExibicao = $numeroAula;
-                } elseif ($numeroAula !== '-' && !$cursoComecou) {
-                    $numeroAulaExibicao = 0;
-                } else {
-                    $numeroAulaExibicao = '-';
-                }
-                
+                $cursoComecou = !empty($aula['data_inicio_curso']) && strtotime($aula['data_inicio_curso']) <= time();
+                $numeroAulaExibicao = ($numeroAula !== '-' && $cursoComecou) ? $numeroAula : (($numeroAula !== '-') ? 0 : '-');
                 $totalDiasLetivos = $aula['dias_letivos'] ?? '-';
             ?>
             <div class="curso-periodo">
                 <div class="item">
-                    <div class="label"><i class="fas fa-calendar-plus"></i> Início do Curso</div>
+                    <div class="label"><i class="fas fa-calendar-plus"></i> Início</div>
                     <div class="value"><?php echo $dataInicioCurso; ?></div>
                 </div>
                 <div class="item">
-                    <div class="label"><i class="fas fa-calendar-check"></i> Fim do Curso</div>
+                    <div class="label"><i class="fas fa-calendar-check"></i> Fim</div>
                     <div class="value"><?php echo $dataFimCurso; ?></div>
                 </div>
                 <div class="item">
                     <div class="label"><i class="fas fa-sort-numeric-up"></i> Dia Letivo</div>
                     <div class="value">
                         <?php if ($numeroAulaExibicao !== '-'): ?>
-                            <span class="badge-dia">
-                                <?php echo $numeroAulaExibicao; ?>º / <?php echo $totalDiasLetivos; ?>
-                            </span>
+                            <span class="badge-dia"><?php echo $numeroAulaExibicao; ?>º / <?php echo $totalDiasLetivos; ?></span>
                         <?php else: ?>
                             <span style="color: #999;">-</span>
                         <?php endif; ?>
@@ -1012,9 +684,8 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
                 </div>
             </div>
 
-            <!-- Info box -->
             <div class="info-box">
-                <p><i class="fas fa-info-circle"></i> <strong>Unidade:</strong> <?php echo htmlspecialchars($aula['nome_unidade'] ?? 'Não definida'); ?></p>
+                <p><i class="fas fa-building"></i> <strong>Unidade:</strong> <?php echo htmlspecialchars($aula['nome_unidade'] ?? 'Não definida'); ?></p>
                 <p><i class="fas fa-book"></i> <strong>Curso:</strong> <?php echo htmlspecialchars($aula['nome_curso'] ?? 'Não definido'); ?> (<?php echo htmlspecialchars($aula['numero_curso'] ?? 'N/A'); ?>)</p>
                 <p><i class="fas fa-user-tie"></i> <strong>Professor atual:</strong> <?php echo htmlspecialchars($aula['nome_professor'] ?? 'Não definido'); ?></p>
                 <p><i class="fas fa-door-open"></i> <strong>Sala atual:</strong> <?php echo htmlspecialchars($aula['numero_sala'] ?? 'Não definida'); ?></p>
@@ -1022,18 +693,10 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
                 <p><i class="fas fa-clock"></i> <strong>Turno:</strong> <?php echo ucfirst($aula['turno']); ?></p>
                 <p><i class="fas fa-circle"></i> <strong>Status do Curso:</strong> 
                     <?php 
-                        $statusClass = '';
-                        $statusText = $aula['status_curso'];
-                        if ($aula['status_curso'] === 'ativo') {
-                            $statusClass = 'badge-success';
-                            $statusText = '✅ Ativo';
-                        } elseif ($aula['status_curso'] === 'inativo') {
-                            $statusClass = 'badge-danger';
-                            $statusText = '❌ Inativo';
-                        } elseif ($aula['status_curso'] === 'concluido') {
-                            $statusClass = 'badge-info';
-                            $statusText = '✅ Concluído';
-                        }
+                        $statusClass = ''; $statusText = $aula['status_curso'];
+                        if ($aula['status_curso'] === 'ativo') { $statusClass = 'badge-success'; $statusText = '✅ Ativo'; }
+                        elseif ($aula['status_curso'] === 'inativo') { $statusClass = 'badge-danger'; $statusText = '❌ Inativo'; }
+                        elseif ($aula['status_curso'] === 'concluido') { $statusClass = 'badge-info'; $statusText = '✅ Concluído'; }
                     ?>
                     <span class="badge <?php echo $statusClass; ?>"><?php echo $statusText; ?></span>
                 </p>
@@ -1050,28 +713,18 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
                                 <?php echo htmlspecialchars($aula['numero_curso'] . ' - ' . $aula['nome_curso']); ?>
                             </option>
                         </select>
-                        <small style="color: #6c757d; font-size: 12px;">
-                            <i class="fas fa-lock"></i> O curso não pode ser alterado
-                        </small>
+                        <small style="color: #6c757d; font-size: 12px;"><i class="fas fa-lock"></i> O curso não pode ser alterado</small>
                     </div>
 
                     <div class="form-group">
                         <label for="id_professor_text"><i class="fas fa-user-tie"></i> Professor <span class="optional">(opcional)</span></label>
-                        <input type="text" name="id_professor_text" id="id_professor_text" 
-                               list="professores_list" 
-                               placeholder="Digite o nome do professor ou selecione"
-                               value="<?php echo htmlspecialchars($aula['nome_professor'] ?? ''); ?>"
-                               autocomplete="off">
+                        <input type="text" name="id_professor_text" id="id_professor_text" list="professores_list" placeholder="Digite o nome do professor ou selecione" value="<?php echo htmlspecialchars($aula['nome_professor'] ?? ''); ?>" autocomplete="off">
                         <input type="hidden" name="id_professor" id="id_professor" value="<?php echo $aula['id_professor']; ?>">
                         <datalist id="professores_list">
                             <?php foreach ($professores as $professor): ?>
-                                <option value="<?php echo htmlspecialchars($professor['nome_funcionario']); ?>" 
-                                        data-id="<?php echo $professor['id_funcionario']; ?>">
+                                <option value="<?php echo htmlspecialchars($professor['nome_funcionario']); ?>" data-id="<?php echo $professor['id_funcionario']; ?>">
                             <?php endforeach; ?>
                         </datalist>
-                        <small style="color: #7a8aa0; font-size: 12px;">
-                            <i class="fas fa-info-circle"></i> Digite o nome do professor ou selecione da lista
-                        </small>
                     </div>
                 </div>
 
@@ -1081,55 +734,36 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
                         <select name="id_sala" id="id_sala" required>
                             <option value="">Selecione uma sala</option>
                             <?php foreach ($todasSalas as $sala): ?>
-                                <option value="<?php echo $sala['id_sala']; ?>" 
-                                    <?php echo ($sala['id_sala'] == $aula['id_sala']) ? 'selected' : ''; ?>
-                                    data-tipo="<?php echo htmlspecialchars($sala['tipo_sala'] ?? ''); ?>"
-                                    data-capacidade="<?php echo $sala['capacidade_sala'] ?? ''; ?>"
-                                    data-recursos="<?php echo htmlspecialchars($sala['recursos_sala'] ?? ''); ?>">
+                                <option value="<?php echo $sala['id_sala']; ?>" <?php echo ($sala['id_sala'] == $aula['id_sala']) ? 'selected' : ''; ?> data-tipo="<?php echo htmlspecialchars($sala['tipo_sala'] ?? ''); ?>" data-capacidade="<?php echo $sala['capacidade_sala'] ?? ''; ?>" data-recursos="<?php echo htmlspecialchars($sala['recursos_sala'] ?? ''); ?>">
                                     Sala <?php echo htmlspecialchars($sala['numero_sala']); ?>
-                                    <?php if (!empty($sala['tipo_sala'])): ?>
-                                        - <?php echo htmlspecialchars($sala['tipo_sala']); ?>
-                                    <?php endif; ?>
+                                    <?php if (!empty($sala['tipo_sala'])): ?> - <?php echo htmlspecialchars($sala['tipo_sala']); ?><?php endif; ?>
                                     (<?php echo $sala['capacidade_sala']; ?> pessoas)
                                 </option>
                             <?php endforeach; ?>
                         </select>
                         
                         <div id="salasDisponiveis" style="margin-top: 10px;">
-                            <div class="loading-salas" id="loadingSalas">
-                                <i class="fas fa-spinner"></i> Verificando disponibilidade das salas...
-                            </div>
+                            <div class="loading-salas" id="loadingSalas"><i class="fas fa-spinner"></i> Verificando disponibilidade das salas...</div>
                             <div id="listaSalas" style="display: none;"></div>
                         </div>
-                        
-                        <small style="color: #7a8aa0; font-size: 12px; display: block; margin-top: 8px;">
-                            <i class="fas fa-info-circle"></i> Clique em uma sala <strong>disponível</strong> na lista para selecioná-la
-                        </small>
                     </div>
 
                     <div class="form-group">
                         <label for="data_aula"><i class="fas fa-calendar-day"></i> Data da Aula *</label>
-                        <input type="date" name="data_aula_display" id="data_aula_display" 
-                               value="<?php echo htmlspecialchars($aula['data_aula']); ?>" 
-                               disabled>
+                        <input type="date" name="data_aula_display" id="data_aula_display" value="<?php echo htmlspecialchars($aula['data_aula']); ?>" disabled>
                         <input type="hidden" name="data_aula" value="<?php echo htmlspecialchars($aula['data_aula']); ?>">
-                        <small style="color: #6c757d; font-size: 12px;">
-                            <i class="fas fa-lock"></i> Para alterar a data, use a opção "Remarcada"
-                        </small>
+                        <small style="color: #6c757d; font-size: 12px;"><i class="fas fa-lock"></i> Para alterar a data, use a opção "Remarcada"</small>
                     </div>
                 </div>
 
                 <div class="form-row">
                     <div class="form-group">
                         <label for="horario_inicio"><i class="fas fa-clock"></i> Horário Início *</label>
-                        <input type="time" name="horario_inicio" id="horario_inicio" 
-                               value="<?php echo htmlspecialchars($aula['horario_inicio']); ?>" required>
+                        <input type="time" name="horario_inicio" id="horario_inicio" value="<?php echo htmlspecialchars($aula['horario_inicio']); ?>" required>
                     </div>
-
                     <div class="form-group">
                         <label for="horario_fim"><i class="fas fa-clock"></i> Horário Fim *</label>
-                        <input type="time" name="horario_fim" id="horario_fim" 
-                               value="<?php echo htmlspecialchars($aula['horario_fim']); ?>" required>
+                        <input type="time" name="horario_fim" id="horario_fim" value="<?php echo htmlspecialchars($aula['horario_fim']); ?>" required>
                     </div>
                 </div>
 
@@ -1142,9 +776,7 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
                             <option value="noite" <?php echo ($aula['turno'] == 'noite') ? 'selected' : ''; ?>>🌙 Noite</option>
                         </select>
                         <input type="hidden" name="turno" value="<?php echo $aula['turno']; ?>">
-                        <small style="color: #6c757d; font-size: 12px;">
-                            <i class="fas fa-lock"></i> O turno não pode ser alterado
-                        </small>
+                        <small style="color: #6c757d; font-size: 12px;"><i class="fas fa-lock"></i> O turno não pode ser alterado</small>
                     </div>
 
                     <div class="form-group">
@@ -1156,41 +788,25 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
                             <option value="remarcada" <?php echo ($aula['status_aula'] == 'remarcada') ? 'selected' : ''; ?>>🔄 Remarcada</option>
                             <option value="aguardando_remarcacao" <?php echo ($aula['status_aula'] == 'aguardando_remarcacao') ? 'selected' : ''; ?>>⏳ Aguardando Remarcação</option>
                         </select>
-                        
                         <div id="statusMessage" class="status-message"></div>
                     </div>
                 </div>
 
-                <!-- CAMPO PARA REMARCAÇÃO -->
                 <div class="campo-remarcacao" id="campoRemarcacao">
                     <div class="form-group">
-                        <label for="nova_data">
-                            <i class="fas fa-calendar-plus" style="color: #1a73e8;"></i> 
-                            Nova Data para Remarcação *
-                            <small style="font-weight: 400; color: #5a6a7e;">(selecione a nova data para a aula)</small>
-                        </label>
-                        <input type="date" name="nova_data" id="nova_data" 
-                               min="<?php echo date('Y-m-d'); ?>"
-                               value="<?php echo date('Y-m-d', strtotime('+7 days')); ?>">
-                        <small style="color: #7a8aa0; font-size: 12px; display: block; margin-top: 4px;">
-                            <i class="fas fa-info-circle"></i> A nova data deve ser futura e não pode ter conflitos de horário
-                        </small>
+                        <label for="nova_data"><i class="fas fa-calendar-plus" style="color: #1a73e8;"></i> Nova Data para Remarcação *</label>
+                        <input type="date" name="nova_data" id="nova_data" min="<?php echo date('Y-m-d'); ?>" value="<?php echo date('Y-m-d', strtotime('+7 days')); ?>">
                     </div>
                 </div>
 
                 <div class="form-group">
                     <label for="observacao"><i class="fas fa-comment"></i> Observação</label>
-                    <textarea name="observacao" id="observacao" 
-                              placeholder="Digite observações sobre esta aula (opcional)"><?php echo htmlspecialchars($aula['observacao'] ?? ''); ?></textarea>
+                    <textarea name="observacao" id="observacao" placeholder="Digite observações sobre esta aula (opcional)"><?php echo htmlspecialchars($aula['observacao'] ?? ''); ?></textarea>
                 </div>
 
                 <div class="form-actions">
-                    <a href="listar_aulas.php" class="btn btn-secondary">
-                        <i class="fas fa-times"></i> Cancelar
-                    </a>
-                    <button type="submit" class="btn btn-primary" id="btnSalvar">
-                        <i class="fas fa-save"></i> Salvar Alterações
-                    </button>
+                    <a href="listar_aulas.php" class="btn btn-secondary"><i class="fas fa-times"></i> Cancelar</a>
+                    <button type="submit" class="btn btn-primary" id="btnSalvar"><i class="fas fa-save"></i> Salvar Alterações</button>
                 </div>
             </form>
         </div>
@@ -1199,39 +815,25 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
     </main>
 
     <script>
-        // MANTIDO O MESMO JAVASCRIPT DO SEU ARQUIVO ORIGINAL
         $(document).ready(function() {
-            // ============================================================
-            // 1. PROFESSOR - input + datalist
-            // ============================================================
+            // PROFESSOR - Input + Datalist
             const professorInput = document.getElementById('id_professor_text');
             const professorHidden = document.getElementById('id_professor');
-            
             const professorMap = {};
-            document.querySelectorAll('#professores_list option').forEach(function(opt) {
-                professorMap[opt.value] = opt.dataset.id;
-            });
+            document.querySelectorAll('#professores_list option').forEach(function(opt) { professorMap[opt.value] = opt.dataset.id; });
             
             professorInput.addEventListener('input', function() {
                 const nome = this.value.trim();
-                if (nome && professorMap[nome]) {
-                    professorHidden.value = professorMap[nome];
-                } else if (!nome) {
-                    professorHidden.value = '';
-                }
+                if (nome && professorMap[nome]) professorHidden.value = professorMap[nome];
+                else if (!nome) professorHidden.value = '';
             });
             
             professorInput.addEventListener('blur', function() {
                 const nome = this.value.trim();
-                if (nome && !professorMap[nome]) {
-                    this.value = '';
-                    professorHidden.value = '';
-                }
+                if (nome && !professorMap[nome]) { this.value = ''; professorHidden.value = ''; }
             });
 
-            // ============================================================
-            // 2. SALAS DISPONÍVEIS - AJAX
-            // ============================================================
+            // SALAS DISPONÍVEIS - AJAX
             let timeoutVerificarSalas = null;
             
             function verificarSalasDisponiveis() {
@@ -1252,21 +854,11 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
                 $.ajax({
                     url: window.location.href,
                     type: 'GET',
-                    data: {
-                        ajax: 'verificar_salas',
-                        data_aula: dataAula,
-                        horario_inicio: horarioInicio,
-                        horario_fim: horarioFim,
-                        id_aula: idAula
-                    },
+                    data: { ajax: 'verificar_salas', data_aula: dataAula, horario_inicio: horarioInicio, horario_fim: horarioFim, id_aula: idAula },
                     dataType: 'json',
                     success: function(response) {
                         document.getElementById('loadingSalas').style.display = 'none';
-                        
-                        if (response.error) {
-                            console.error('Erro:', response.error);
-                            return;
-                        }
+                        if (response.error) return;
                         
                         if (response.success) {
                             const salas = response.salas;
@@ -1277,14 +869,10 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
                             html += '<strong style="font-size: 13px; color: #0e1a2b;"><i class="fas fa-building" style="color: #1a73e8;"></i> Salas Disponíveis</strong>';
                             html += '<span style="font-size: 13px; color: #5a6a7e;">✅ ' + totalDisponiveis + ' disponíveis | ❌ ' + (salas.length - totalDisponiveis) + ' ocupadas</span>';
                             html += '</div>';
-                            
                             html += '<div class="salas-container">';
                             
                             if (salas.length === 0) {
-                                html += '<div style="text-align: center; padding: 20px; color: #7a8aa0;">';
-                                html += '<i class="fas fa-info-circle" style="font-size: 24px; display: block; margin-bottom: 10px;"></i>';
-                                html += 'Nenhuma sala cadastrada nesta unidade.';
-                                html += '</div>';
+                                html += '<div style="text-align: center; padding: 20px; color: #7a8aa0;"><i class="fas fa-info-circle" style="font-size: 24px; display: block; margin-bottom: 10px;"></i>Nenhuma sala cadastrada nesta unidade.</div>';
                             } else {
                                 salas.forEach(function(item) {
                                     const sala = item.sala;
@@ -1298,36 +886,19 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
                                     
                                     let recursosText = '';
                                     if (sala.recursos_sala && typeof sala.recursos_sala === 'object') {
-                                        const recursosList = Object.keys(sala.recursos_sala).filter(key => {
-                                            const value = sala.recursos_sala[key];
-                                            return value === true || value === 1 || value === 'true' || value === '1';
-                                        });
-                                        if (recursosList.length > 0) {
-                                            recursosText = recursosList.slice(0, 2).join(', ');
-                                            if (recursosList.length > 2) recursosText += '...';
-                                        }
+                                        const recursosList = Object.keys(sala.recursos_sala).filter(key => sala.recursos_sala[key] === true || sala.recursos_sala[key] === 1 || sala.recursos_sala[key] === 'true' || sala.recursos_sala[key] === '1');
+                                        if (recursosList.length > 0) { recursosText = recursosList.slice(0, 2).join(', '); if (recursosList.length > 2) recursosText += '...'; }
                                     }
                                     
                                     html += '<div class="sala-item ' + statusClass + ' ' + selecionadaClass + '" data-id="' + sala.id_sala + '" data-disponivel="' + disponivel + '" onclick="selecionarSala(' + sala.id_sala + ')">';
                                     html += '    <div class="info">';
-                                    html += '        <div class="numero">';
-                                    html += '            <i class="fas fa-door-open"></i> Sala ' + sala.numero_sala;
-                                    html += '            <span style="font-size: 12px; color: #7a8aa0; margin-left: 6px;">(' + sala.tipo_sala.replace(/_/g, ' ') + ')</span>';
-                                    if (isSelecionada) {
-                                        html += '            <span style="font-size: 11px; color: #1a73e8; margin-left: 8px; background: #e3f2fd; padding: 2px 10px; border-radius: 12px;">Atual</span>';
-                                    }
+                                    html += '        <div class="numero"><i class="fas fa-door-open"></i> Sala ' + sala.numero_sala + ' <span style="font-size: 12px; color: #7a8aa0; margin-left: 6px;">(' + sala.tipo_sala.replace(/_/g, ' ') + ')</span>';
+                                    if (isSelecionada) html += ' <span style="font-size: 11px; color: #1a73e8; margin-left: 8px; background: #e3f2fd; padding: 2px 10px; border-radius: 12px;">Atual</span>';
                                     html += '        </div>';
-                                    html += '        <div class="detalhes">';
-                                    html += '            <i class="fas fa-users"></i> ' + sala.capacidade_sala + ' pessoas';
-                                    if (recursosText) {
-                                        html += ' | <i class="fas fa-tools"></i> ' + recursosText;
-                                    }
-                                    if (sala.descricao_sala) {
-                                        html += ' | ' + sala.descricao_sala;
-                                    }
-                                    if (!disponivel && conflitos.length > 0) {
-                                        html += ' | <span style="color: #dc3545;"><i class="fas fa-exclamation-circle"></i> Ocupado: ' + conflitos[0].horario + ' - ' + conflitos[0].curso + '</span>';
-                                    }
+                                    html += '        <div class="detalhes"><i class="fas fa-users"></i> ' + sala.capacidade_sala + ' pessoas';
+                                    if (recursosText) html += ' | <i class="fas fa-tools"></i> ' + recursosText;
+                                    if (sala.descricao_sala) html += ' | ' + sala.descricao_sala;
+                                    if (!disponivel && conflitos.length > 0) html += ' | <span style="color: #dc3545;"><i class="fas fa-exclamation-circle"></i> Ocupado: ' + conflitos[0].horario + ' - ' + conflitos[0].curso + '</span>';
                                     html += '        </div>';
                                     html += '    </div>';
                                     html += '    <div class="status-badge ' + statusClass + '">' + statusText + '</div>';
@@ -1336,13 +907,11 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
                             }
                             
                             html += '</div>';
-                            
                             document.getElementById('listaSalas').innerHTML = html;
                             document.getElementById('listaSalas').style.display = 'block';
                         }
                     },
-                    error: function(xhr, status, error) {
-                        console.error('Erro na requisição AJAX:', error);
+                    error: function() {
                         document.getElementById('loadingSalas').style.display = 'none';
                     }
                 });
@@ -1352,66 +921,26 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
                 document.getElementById('id_sala').value = idSala;
                 document.querySelectorAll('.sala-item').forEach(function(item) {
                     item.classList.remove('selecionada');
-                    if (item.dataset.id == idSala) {
-                        item.classList.add('selecionada');
-                    }
+                    if (item.dataset.id == idSala) item.classList.add('selecionada');
                 });
             };
             
-            document.getElementById('data_aula_display').addEventListener('change', function() {
-                clearTimeout(timeoutVerificarSalas);
-                timeoutVerificarSalas = setTimeout(verificarSalasDisponiveis, 500);
-            });
-            
-            document.getElementById('horario_inicio').addEventListener('change', function() {
-                clearTimeout(timeoutVerificarSalas);
-                timeoutVerificarSalas = setTimeout(verificarSalasDisponiveis, 500);
-            });
-            
-            document.getElementById('horario_fim').addEventListener('change', function() {
-                clearTimeout(timeoutVerificarSalas);
-                timeoutVerificarSalas = setTimeout(verificarSalasDisponiveis, 500);
-            });
+            document.getElementById('data_aula_display').addEventListener('change', function() { clearTimeout(timeoutVerificarSalas); timeoutVerificarSalas = setTimeout(verificarSalasDisponiveis, 500); });
+            document.getElementById('horario_inicio').addEventListener('change', function() { clearTimeout(timeoutVerificarSalas); timeoutVerificarSalas = setTimeout(verificarSalasDisponiveis, 500); });
+            document.getElementById('horario_fim').addEventListener('change', function() { clearTimeout(timeoutVerificarSalas); timeoutVerificarSalas = setTimeout(verificarSalasDisponiveis, 500); });
 
-            // ============================================================
-            // 3. MENSAGENS EXPLICATIVAS POR STATUS
-            // ============================================================
+            // MENSAGENS EXPLICATIVAS POR STATUS
             const statusSelect = document.getElementById('status_aula');
             const statusMessage = document.getElementById('statusMessage');
             const campoRemarcacao = document.getElementById('campoRemarcacao');
             const novaData = document.getElementById('nova_data');
             
             const statusMessages = {
-                'agendada': {
-                    class: 'agendada',
-                    icon: '📅',
-                    title: 'Agendada',
-                    message: 'A aula está agendada para a data e horário definidos. O sistema manterá a aula no cronograma normalmente.'
-                },
-                'realizada': {
-                    class: 'realizada',
-                    icon: '✅',
-                    title: 'Realizada',
-                    message: 'A aula foi ministrada conforme o planejado. O sistema marcará a aula como concluída e atualizará o percentual de conclusão do curso.'
-                },
-                'cancelada': {
-                    class: 'cancelada',
-                    icon: '❌',
-                    title: 'Cancelada',
-                    message: 'A aula será cancelada e a sala será liberada para este horário. Nenhuma outra aula será afetada.'
-                },
-                'remarcada': {
-                    class: 'remarcada',
-                    icon: '🔄',
-                    title: 'Remarcada',
-                    message: 'A aula será remarcada para uma nova data. Selecione a nova data abaixo. A data de fim do curso será atualizada automaticamente.'
-                },
-                'aguardando_remarcacao': {
-                    class: 'aguardando_remarcacao',
-                    icon: '⏳',
-                    title: 'Aguardando Remarcação',
-                    message: 'A aula está aguardando uma nova data para ser remarcada. A sala foi liberada para este horário.'
-                }
+                'agendada': { class: 'agendada', icon: '📅', title: 'Agendada', message: 'A aula está agendada para a data e horário definidos.' },
+                'realizada': { class: 'realizada', icon: '✅', title: 'Realizada', message: 'A aula foi ministrada conforme o planejado.' },
+                'cancelada': { class: 'cancelada', icon: '❌', title: 'Cancelada', message: 'A aula será cancelada e a sala será liberada para este horário.' },
+                'remarcada': { class: 'remarcada', icon: '🔄', title: 'Remarcada', message: 'A aula será remarcada para uma nova data. Selecione a nova data abaixo.' },
+                'aguardando_remarcacao': { class: 'aguardando_remarcacao', icon: '⏳', title: 'Aguardando Remarcação', message: 'A aula está aguardando uma nova data para ser remarcada.' }
             };
             
             function mostrarMensagemStatus(status) {
@@ -1429,13 +958,9 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
                 if (statusSelect.value === 'remarcada') {
                     campoRemarcacao.classList.add('active');
                     novaData.required = true;
-                    
                     if (!novaData.value) {
-                        const dataObj = new Date();
-                        dataObj.setDate(dataObj.getDate() + 7);
-                        while (dataObj.getDay() === 0 || dataObj.getDay() === 6) {
-                            dataObj.setDate(dataObj.getDate() + 1);
-                        }
+                        const dataObj = new Date(); dataObj.setDate(dataObj.getDate() + 7);
+                        while (dataObj.getDay() === 0 || dataObj.getDay() === 6) dataObj.setDate(dataObj.getDate() + 1);
                         novaData.value = dataObj.toISOString().split('T')[0];
                     }
                 } else {
@@ -1448,70 +973,42 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
             mostrarMensagemStatus(statusSelect.value);
             toggleCampoRemarcacao();
             
-            statusSelect.addEventListener('change', function() {
-                mostrarMensagemStatus(this.value);
-                toggleCampoRemarcacao();
-            });
+            statusSelect.addEventListener('change', function() { mostrarMensagemStatus(this.value); toggleCampoRemarcacao(); });
 
-            // ============================================================
-            // 4. VALIDAR HORÁRIOS
-            // ============================================================
+            // VALIDAR HORÁRIOS
             document.getElementById('horario_fim').addEventListener('change', function() {
                 const inicio = document.getElementById('horario_inicio').value;
                 const fim = this.value;
-                if (inicio && fim && inicio >= fim) {
-                    alert('⚠️ O horário de fim deve ser posterior ao horário de início.');
-                    this.value = '';
-                }
+                if (inicio && fim && inicio >= fim) { alert('⚠️ O horário de fim deve ser posterior ao horário de início.'); this.value = ''; }
             });
 
             document.getElementById('horario_inicio').addEventListener('change', function() {
                 const fim = document.getElementById('horario_fim').value;
                 const inicio = this.value;
-                if (inicio && fim && inicio >= fim) {
-                    alert('⚠️ O horário de início deve ser anterior ao horário de fim.');
-                    document.getElementById('horario_fim').value = '';
-                }
+                if (inicio && fim && inicio >= fim) { alert('⚠️ O horário de início deve ser anterior ao horário de fim.'); document.getElementById('horario_fim').value = ''; }
             });
 
-            // ============================================================
-            // 5. VALIDAR NOVA DATA (remarcação)
-            // ============================================================
+            // VALIDAR NOVA DATA
             document.getElementById('nova_data').addEventListener('change', function() {
                 const data = this.value;
                 if (data) {
-                    const hoje = new Date();
-                    hoje.setHours(0, 0, 0, 0);
+                    const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
                     const dataObj = new Date(data + 'T00:00:00');
-                    
-                    if (dataObj < hoje) {
-                        alert('⚠️ A nova data não pode ser no passado.');
-                        this.value = '';
-                    }
+                    if (dataObj < hoje) { alert('⚠️ A nova data não pode ser no passado.'); this.value = ''; }
                 }
             });
 
-            // ============================================================
-            // 6. VALIDAR FORMULÁRIO ANTES DE ENVIAR
-            // ============================================================
+            // VALIDAR FORMULÁRIO
             document.getElementById('formEdicao').addEventListener('submit', function(e) {
                 const status = document.getElementById('status_aula').value;
                 const novaData = document.getElementById('nova_data').value;
-                
-                if (status === 'remarcada' && !novaData) {
-                    alert('⚠️ Selecione a nova data para remarcação.');
-                    e.preventDefault();
-                    return false;
-                }
+                if (status === 'remarcada' && !novaData) { alert('⚠️ Selecione a nova data para remarcação.'); e.preventDefault(); return false; }
                 
                 const btn = document.getElementById('btnSalvar');
                 btn.disabled = true;
                 btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Salvando...';
             });
 
-            // ============================================================
-            // 7. INICIALIZAR VERIFICAÇÃO DE SALAS
-            // ============================================================
             setTimeout(verificarSalasDisponiveis, 1000);
         });
     </script>

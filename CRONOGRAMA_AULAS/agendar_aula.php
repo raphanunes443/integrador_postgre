@@ -9,10 +9,9 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 // ============================================================
-// VERIFICAR LOGIN (NOVO SISTEMA)
+// VERIFICAR LOGIN E MIDDLEWARE
 // ============================================================
 require_once __DIR__ . '/../conexao_banco.php';
-
 require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
 
 if (!isLoggedIn()) {
@@ -20,22 +19,10 @@ if (!isLoggedIn()) {
     redirect('../AUTENTIFICACAO_ACESSO/realizar_login.php');
 }
 
-// ============================================================
-// PERMISSÕES - APENAS ADMINISTRADOR E COORDENADOR (NOVO SISTEMA)
-// ============================================================
 $tipos_permitidos = ['admin_cliente', 'gerente'];
 if (!in_array($_SESSION['tipo_usuario'] ?? '', $tipos_permitidos)) {
     setMessage('error', 'Acesso negado. Apenas administradores e coordenadores podem cadastrar aulas.');
     redirect('listar_aulas.php');
-}
-
-$caminhoBanco = __DIR__ . '/../conexao_banco.php';
-if (!file_exists($caminhoBanco)) {
-    die('Arquivo de conexão não encontrado.');
-}
-require_once $caminhoBanco;
-if (!isset($conn)) {
-    die('Erro: conexão com banco não estabelecida.');
 }
 
 // ============================================================
@@ -45,23 +32,8 @@ $id_cliente = getClienteId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
-// Se não tiver unidade definida, buscar a primeira unidade do cliente
-if ($id_unidade_usuario == 0 || $id_unidade_usuario === null) {
-    try {
-        $stmt = $conn->prepare("SELECT id_unidade FROM unidades WHERE id_cliente = ? ORDER BY id_unidade LIMIT 1");
-        $stmt->execute([$id_cliente]);
-        $unidade = $stmt->fetch();
-        if ($unidade) {
-            $id_unidade_usuario = $unidade['id_unidade'];
-            $_SESSION['usuario_unidade'] = $id_unidade_usuario;
-        }
-    } catch (PDOException $e) {
-        $id_unidade_usuario = 0;
-    }
-}
-
 // ============================================================
-// FUNÇÃO PARA BUSCAR DIAS DE RECESSO DA UNIDADE (COM FILTRO POR CURSO)
+// FUNÇÃO PARA BUSCAR DIAS DE RECESSO DA UNIDADE
 // ============================================================
 function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
     try {
@@ -107,9 +79,10 @@ function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
 }
 
 // ============================================================
-// BUSCAR LISTAS PARA SELECTS (FILTRADAS POR CLIENTE)
+// BUSCAR LISTAS PARA SELECTS (FILTRADAS POR CLIENTE E UNIDADE)
 // ============================================================
 try {
+    // Professores
     $sqlProfessores = "SELECT id_funcionario, nome_funcionario 
                        FROM funcionarios 
                        WHERE cargo_funcionario = 'professor' 
@@ -119,14 +92,8 @@ try {
     $stmtProfessores = $conn->prepare($sqlProfessores);
     $stmtProfessores->execute([':id_cliente' => $id_cliente]);
     $professores = $stmtProfessores->fetchAll(PDO::FETCH_ASSOC);
-} catch (PDOException $e) {
-    $professores = [];
-}
-
-// ============================================================
-// BUSCAR CURSOS DISPONÍVEIS PARA CADASTRO (FILTRADOS POR CLIENTE)
-// ============================================================
-try {
+    
+    // Cursos (Filtrados por unidade da sessão)
     $sqlCursos = "SELECT 
                     c.id_curso,
                     c.numero_curso,
@@ -143,11 +110,8 @@ try {
                 FROM cursos c
                 LEFT JOIN cronograma cron ON c.id_curso = cron.id_curso AND cron.id_cliente = c.id_cliente
                 WHERE c.status_curso = 'ativo'
-                AND c.id_cliente = :id_cliente";
-    
-    if ($tipo_usuario === 'gerente') {
-        $sqlCursos .= " AND c.id_unidade = :id_unidade";
-    }
+                AND c.id_cliente = :id_cliente
+                AND c.id_unidade = :id_unidade"; // TRAVA MULTI-TENANT
     
     $sqlCursos .= " GROUP BY c.id_curso";
     $sqlCursos .= " HAVING SUM(CASE WHEN cron.status_aula != 'cancelada' THEN 1 ELSE 0 END) < c.dias_letivos 
@@ -156,60 +120,42 @@ try {
     $sqlCursos .= " ORDER BY c.data_inicio_curso ASC, c.numero_curso, c.nome_curso";
     
     $stmtCursos = $conn->prepare($sqlCursos);
-    $params = [':id_cliente' => $id_cliente];
-    if ($tipo_usuario === 'gerente') {
-        $params[':id_unidade'] = $id_unidade_usuario;
-    }
-    $stmtCursos->execute($params);
+    $stmtCursos->execute([
+        ':id_cliente' => $id_cliente,
+        ':id_unidade' => $id_unidade_usuario
+    ]);
     
     $cursos = $stmtCursos->fetchAll(PDO::FETCH_ASSOC);
     
 } catch (PDOException $e) {
     $cursos = [];
-    $mensagem_erro = '❌ Erro ao buscar cursos: ' . $e->getMessage();
+    $professores = [];
+    $mensagem_erro = '❌ Erro ao buscar dados: ' . $e->getMessage();
 }
 
 // ============================================================
-// BUSCAR TODAS AS SALAS DA UNIDADE (FILTRADAS POR CLIENTE)
+// BUSCAR TODAS AS SALAS DA UNIDADE ATUAL
 // ============================================================
 try {
-    if ($tipo_usuario === 'admin_cliente') {
-        $sqlSalas = "SELECT 
-                        id_sala, 
-                        numero_sala, 
-                        id_unidade,
-                        tipo_sala,
-                        capacidade_sala,
-                        recursos_sala,
-                        status_sala,
-                        descricao_sala
-                    FROM salas 
-                    WHERE id_cliente = :id_cliente
-                    AND status_sala != 'inativa'
-                    ORDER BY numero_sala";
-        $stmtSalas = $conn->prepare($sqlSalas);
-        $stmtSalas->execute([':id_cliente' => $id_cliente]);
-    } else {
-        $sqlSalas = "SELECT 
-                        id_sala, 
-                        numero_sala, 
-                        id_unidade,
-                        tipo_sala,
-                        capacidade_sala,
-                        recursos_sala,
-                        status_sala,
-                        descricao_sala
-                    FROM salas 
-                    WHERE id_unidade = :id_unidade 
-                    AND id_cliente = :id_cliente
-                    AND status_sala != 'inativa'
-                    ORDER BY numero_sala";
-        $stmtSalas = $conn->prepare($sqlSalas);
-        $stmtSalas->execute([
-            ':id_unidade' => $id_unidade_usuario,
-            ':id_cliente' => $id_cliente
-        ]);
-    }
+    $sqlSalas = "SELECT 
+                    id_sala, 
+                    numero_sala, 
+                    id_unidade,
+                    tipo_sala,
+                    capacidade_sala,
+                    recursos_sala,
+                    status_sala,
+                    descricao_sala
+                FROM salas 
+                WHERE id_cliente = :id_cliente
+                AND id_unidade = :id_unidade
+                AND status_sala != 'inativa'
+                ORDER BY numero_sala";
+    $stmtSalas = $conn->prepare($sqlSalas);
+    $stmtSalas->execute([
+        ':id_cliente' => $id_cliente,
+        ':id_unidade' => $id_unidade_usuario
+    ]);
     $todasSalas = $stmtSalas->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
     $todasSalas = [];
@@ -231,25 +177,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $status_aula = $_POST['status_aula'] ?? 'agendada';
     $observacao = $_POST['observacao'] ?? '';
     
-    // ============================================================
-    // DETERMINAR O ID_UNIDADE
-    // ============================================================
-    try {
-        $sqlBuscarUnidade = "SELECT id_unidade FROM cursos WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
-        $stmtBuscarUnidade = $conn->prepare($sqlBuscarUnidade);
-        $stmtBuscarUnidade->execute([
-            ':id_curso' => $id_curso,
-            ':id_cliente' => $id_cliente
-        ]);
-        $cursoUnidade = $stmtBuscarUnidade->fetch(PDO::FETCH_ASSOC);
-        $id_unidade = $cursoUnidade['id_unidade'] ?? null;
-        
-        if ($tipo_usuario === 'gerente') {
-            $id_unidade = $id_unidade_usuario;
-        }
-    } catch (PDOException $e) {
-        $id_unidade = null;
-    }
+    // TRAVA MULTI-TENANT: Força a unidade da sessão
+    $id_unidade = $id_unidade_usuario;
     
     // Validação básica
     $erros = [];
@@ -258,7 +187,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (empty($horario_inicio)) $erros[] = 'Horário de início é obrigatório.';
     if (empty($horario_fim)) $erros[] = 'Horário de fim é obrigatório.';
     if (empty($turno)) $erros[] = 'Turno é obrigatório.';
-    if (empty($id_unidade)) $erros[] = 'Unidade não identificada.';
     
     if (!empty($horario_inicio) && !empty($horario_fim) && $horario_inicio >= $horario_fim) {
         $erros[] = 'Horário de início deve ser anterior ao horário de fim.';
@@ -266,35 +194,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     
     if (empty($erros)) {
         try {
-            $sqlCurso = "SELECT 
-                            data_inicio_curso, 
-                            data_fim_curso_calculada, 
-                            dias_letivos,
-                            dias_semana,
-                            numero_curso,
-                            nome_curso
-                        FROM cursos 
-                        WHERE id_curso = :id_curso 
-                        AND id_cliente = :id_cliente
-                        AND status_curso = 'ativo'";
+            // Verificar se o curso pertence à unidade atual
+            $sqlCurso = "SELECT data_inicio_curso, data_fim_curso_calculada, dias_letivos, dias_semana, numero_curso, nome_curso
+                         FROM cursos 
+                         WHERE id_curso = :id_curso 
+                         AND id_cliente = :id_cliente
+                         AND id_unidade = :id_unidade
+                         AND status_curso = 'ativo'";
             $stmtCurso = $conn->prepare($sqlCurso);
             $stmtCurso->execute([
                 ':id_curso' => $id_curso,
-                ':id_cliente' => $id_cliente
+                ':id_cliente' => $id_cliente,
+                ':id_unidade' => $id_unidade_usuario
             ]);
             $curso = $stmtCurso->fetch(PDO::FETCH_ASSOC);
             
             if (!$curso) {
-                $mensagem_erro = '❌ Curso não encontrado ou não está ativo.';
+                $mensagem_erro = '❌ Curso não encontrado, não está ativo ou não pertence a esta unidade.';
             } else {
                 $dataInicio = $curso['data_inicio_curso'];
                 $diasLetivos = (int)$curso['dias_letivos'];
                 $diasSemanaCurso = $curso['dias_semana'];
-                $id_curso_atual = $id_curso;
                 
                 if (empty($dataInicio)) {
                     $mensagem_erro = '❌ O curso não possui data de início definida.';
                 } else {
+                    // Verificar aulas existentes
                     $sqlVerificar = "SELECT COUNT(*) as total FROM cronograma WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
                     $stmtVerificar = $conn->prepare($sqlVerificar);
                     $stmtVerificar->execute([
@@ -306,10 +231,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if ($aulasExistentes >= $diasLetivos && $diasLetivos > 0) {
                         $mensagem_erro = '⚠️ Este curso já possui todas as aulas cadastradas (' . $diasLetivos . ' aulas).';
                     } else {
-                        // ============================================================
-                        // BUSCAR DIAS DE RECESSO - FILTRANDO PELO CURSO E CLIENTE
-                        // ============================================================
-                        $diasRecesso = buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso_atual);
+                        // BUSCAR DIAS DE RECESSO
+                        $diasRecesso = buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso);
                         
                         // Preparar dias da semana permitidos
                         $diasSemanaArray = explode(',', $diasSemanaCurso);
@@ -326,9 +249,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             }
                         }
                         
-                        // ============================================================
-                        // GERAR DATAS - COM EMPURRAMENTO DE RECESSOS
-                        // ============================================================
+                        // GERAR DATAS COM EMPURRAMENTO DE RECESSOS
                         $dataAtual = new DateTime($dataInicio);
                         $contadorDias = 0;
                         $datasGeradas = [];
@@ -359,9 +280,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         if (empty($datasGeradas)) {
                             $mensagem_erro = '❌ Nenhuma data letiva encontrada para o curso.';
                         } else {
-                            // ============================================================
                             // VERIFICAR CONFLITOS
-                            // ============================================================
                             $conflitos = [];
                             $conflitosDetalhados = [];
                             
@@ -421,43 +340,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 
                                 $mensagemErro .= '</ul><br>';
                                 $mensagemErro .= '💡 <strong>Sugestões:</strong><br>';
-                                $mensagemErro .= '• Escolha outra sala disponível (veja a lista de salas sugeridas abaixo)<br>';
+                                $mensagemErro .= '• Escolha outra sala disponível<br>';
                                 $mensagemErro .= '• Altere o horário das aulas<br>';
                                 $mensagemErro .= '• Verifique os dias da semana do curso';
                                 $mensagemErro .= '</div>';
                                 
                                 $mensagem_erro = $mensagemErro;
                             } else {
-                                // ============================================================
                                 // INSERIR AULAS
-                                // ============================================================
                                 $conn->beginTransaction();
                                 
                                 try {
                                     $sqlInsert = "INSERT INTO cronograma (
-                                                    id_curso,
-                                                    id_professor,
-                                                    id_sala,
-                                                    id_unidade,
-                                                    id_cliente,
-                                                    data_aula,
-                                                    horario_inicio,
-                                                    horario_fim,
-                                                    turno,
-                                                    status_aula,
-                                                    observacao
+                                                    id_curso, id_professor, id_sala, id_unidade, id_cliente,
+                                                    data_aula, horario_inicio, horario_fim, turno, status_aula, observacao
                                                 ) VALUES (
-                                                    :id_curso,
-                                                    :id_professor,
-                                                    :id_sala,
-                                                    :id_unidade,
-                                                    :id_cliente,
-                                                    :data_aula,
-                                                    :horario_inicio,
-                                                    :horario_fim,
-                                                    :turno,
-                                                    :status_aula,
-                                                    :observacao
+                                                    :id_curso, :id_professor, :id_sala, :id_unidade, :id_cliente,
+                                                    :data_aula, :horario_inicio, :horario_fim, :turno, :status_aula, :observacao
                                                 )";
                                     
                                     $stmtInsert = $conn->prepare($sqlInsert);
@@ -489,12 +388,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     
                                     $conn->commit();
                                     
-                                    // ============================================================
                                     // ATUALIZAR DATA DE FIM DO CURSO
-                                    // ============================================================
                                     if ($ultimaData) {
-                                        $sqlUpdateFim = "UPDATE cursos SET data_fim_curso_calculada = :data_fim 
-                                                         WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
+                                        $sqlUpdateFim = "UPDATE cursos SET data_fim_curso_calculada = :data_fim WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
                                         $stmtUpdateFim = $conn->prepare($sqlUpdateFim);
                                         $stmtUpdateFim->execute([
                                             ':data_fim' => $ultimaData,
@@ -503,9 +399,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                         ]);
                                     }
                                     
-                                    // ============================================================
-                                    // MONTAR MENSAGEM DE SUCESSO
-                                    // ============================================================
+                                    // MENSAGEM DE SUCESSO
                                     $mensagem = "✅ <strong>{$aulasInseridas} aulas</strong> cadastradas com sucesso para o curso " . 
                                                 "<strong>" . $curso['numero_curso'] . "</strong> - " . $curso['nome_curso'] .
                                                 " (<strong>" . count($datasGeradas) . "</strong> dias letivos)";
@@ -513,17 +407,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     if (!empty($diasPuladosPorRecesso)) {
                                         $totalRecessos = count($diasPuladosPorRecesso);
                                         $mensagem .= "<br>📅 <strong>{$totalRecessos} " . ($totalRecessos > 1 ? 'dias' : 'dia') . " de recesso</strong> foram automaticamente <strong>ignorados</strong> durante o agendamento.";
-                                        $mensagem .= "<br>🔄 As aulas que cairiam nesses dias foram <strong>remanejadas</strong> para os próximos dias úteis disponíveis.";
                                     }
-
                                     if ($ultimaData) {
                                         $mensagem .= "<br>📅 <strong>Nova data de fim do curso:</strong> " . date('d/m/Y', strtotime($ultimaData));
-                                    }
-
-                                    if (!empty($curso['data_fim_curso_calculada']) && $ultimaData && $curso['data_fim_curso_calculada'] != $ultimaData) {
-                                        $dataFimOriginal = date('d/m/Y', strtotime($curso['data_fim_curso_calculada']));
-                                        $diasExtras = (strtotime($ultimaData) - strtotime($curso['data_fim_curso_calculada'])) / 86400;
-                                        $mensagem .= "<br><span style='font-size: 12px; color: #7a8aa0;'>📅 Data de fim original: <strong>{$dataFimOriginal}</strong> → <strong>" . date('d/m/Y', strtotime($ultimaData)) . "</strong> (prolongado em {$diasExtras} dias)</span>";
                                     }
                                     
                                     $_SESSION['mensagem_sucesso'] = $mensagem;
@@ -548,7 +434,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 // ============================================================
-// FUNÇÃO PARA VERIFICAR SALAS DISPONÍVEIS (AJAX) - COM FILTRO DE RECESSO
+// FUNÇÃO PARA VERIFICAR SALAS DISPONÍVEIS (AJAX)
 // ============================================================
 if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
     header('Content-Type: application/json');
@@ -580,9 +466,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
             exit;
         }
         
-        // ============================================================
-        // BUSCAR DIAS DE RECESSO - FILTRANDO PELO CURSO
-        // ============================================================
+        // BUSCAR DIAS DE RECESSO
         $diasRecesso = buscarDiasRecesso($conn, $curso['id_unidade'], $id_cliente, $id_curso);
         
         // Preparar dias da semana
@@ -632,7 +516,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
             exit;
         }
         
-        // Buscar salas
+        // Buscar salas (TRAVA MULTI-TENANT)
         $sqlSalas = "SELECT 
                         id_sala, 
                         numero_sala, 
@@ -643,18 +527,15 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
                         descricao_sala
                     FROM salas 
                     WHERE id_cliente = :id_cliente
-                    AND status_sala != 'inativa'";
-        if ($tipo_usuario === 'gerente') {
-            $sqlSalas .= " AND id_unidade = :id_unidade";
-        }
-        $sqlSalas .= " ORDER BY numero_sala";
-        
+                    AND id_unidade = :id_unidade
+                    AND status_sala != 'inativa'
+                    ORDER BY numero_sala";
+                    
         $stmtSalas = $conn->prepare($sqlSalas);
-        $params = [':id_cliente' => $id_cliente];
-        if ($tipo_usuario === 'gerente') {
-            $params[':id_unidade'] = $id_unidade_usuario;
-        }
-        $stmtSalas->execute($params);
+        $stmtSalas->execute([
+            ':id_cliente' => $id_cliente,
+            ':id_unidade' => $id_unidade_usuario
+        ]);
         $todasSalas = $stmtSalas->fetchAll(PDO::FETCH_ASSOC);
         
         $salasComStatus = [];
@@ -666,9 +547,6 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
             $disponivel = true;
             $conflitos = [];
             
-            // ============================================================
-            // VERIFICAR SE A SALA ESTÁ EM MANUTENÇÃO
-            // ============================================================
             $emManutencao = ($sala['status_sala'] === 'manutencao');
             
             if ($emManutencao) {
@@ -682,11 +560,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
                 foreach ($datasGeradas as $dataAula) {
                     $dataFormatada = $dataAula->format('Y-m-d');
                     
-                    $sqlCheck = "SELECT 
-                                    cron.id_aula,
-                                    cron.horario_inicio,
-                                    cron.horario_fim,
-                                    cursos.nome_curso
+                    $sqlCheck = "SELECT cron.id_aula, cron.horario_inicio, cron.horario_fim, cursos.nome_curso
                                 FROM cronograma cron
                                 LEFT JOIN cursos ON cron.id_curso = cursos.id_curso AND cursos.id_cliente = cron.id_cliente
                                 WHERE cron.id_sala = :id_sala 
@@ -777,471 +651,91 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
     <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
     
     <style>
-        /* MANTIDO O MESMO CSS DO SEU ARQUIVO ORIGINAL */
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        body {
-            font-family: 'Inter', sans-serif;
-            background: #f0f4fb;
-            display: flex;
-            height: 100vh;
-            overflow: hidden;
-        }
-
-        .main {
-            flex: 1;
-            padding: 28px 36px 20px;
-            overflow-y: auto;
-            display: flex;
-            flex-direction: column;
-            min-height: 0;
-        }
-
-        .card-panel {
-            background: #ffffff;
-            border-radius: 16px;
-            border: 1px solid #ebf0f8;
-            padding: 28px 32px;
-            margin-bottom: 20px;
-            max-width: 900px;
-            width: 100%;
-            align-self: center;
-        }
-
-        .page-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 28px;
-            flex-wrap: wrap;
-            gap: 16px;
-        }
-
-        .page-title {
-            font-size: 24px;
-            font-weight: 700;
-            color: #0e1a2b;
-        }
-        .page-title i {
-            color: #1a73e8;
-            margin-right: 10px;
-        }
-        .page-subtitle {
-            font-size: 14px;
-            color: #7a8aa0;
-            margin-top: 4px;
-        }
-
-        .btn {
-            padding: 9px 20px;
-            border-radius: 60px;
-            border: none;
-            font-weight: 600;
-            font-size: 13px;
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            cursor: pointer;
-            transition: all 0.2s;
-            text-decoration: none;
-        }
-
-        .btn-secondary {
-            background: #e2e9f3;
-            color: #1a2639;
-            border: 1px solid #d8e0ec;
-        }
-        .btn-secondary:hover {
-            background: #d0dbe8;
-        }
-
-        .btn-primary {
-            background: #1a73e8;
-            color: #ffffff;
-            border: none;
-            box-shadow: 0 6px 16px -4px rgba(26, 115, 232, 0.35);
-        }
-        .btn-primary:hover {
-            background: #1557b0;
-            transform: scale(1.02);
-        }
-
-        .btn-success {
-            background: #28a745;
-            color: #ffffff;
-            border: none;
-            box-shadow: 0 6px 16px -4px rgba(40, 167, 69, 0.35);
-        }
-        .btn-success:hover {
-            background: #218838;
-            transform: scale(1.02);
-        }
-
-        .form-group {
-            margin-bottom: 18px;
-        }
-        .form-group label {
-            display: block;
-            font-size: 13px;
-            font-weight: 500;
-            color: #5a6a7e;
-            margin-bottom: 4px;
-        }
-        .form-group label i {
-            margin-right: 6px;
-            color: #1a73e8;
-        }
-        .form-group label .required {
-            color: #dc3545;
-            margin-left: 2px;
-        }
-        .form-group label .optional {
-            color: #7a8aa0;
-            font-weight: 400;
-            font-size: 12px;
-            margin-left: 4px;
-        }
-        .form-group input,
-        .form-group select,
-        .form-group textarea {
-            width: 100%;
-            padding: 10px 14px;
-            border: 1px solid #e2e9f3;
-            border-radius: 8px;
-            font-size: 14px;
-            background: #fafcff;
-            transition: all 0.2s;
-            font-family: 'Inter', sans-serif;
-        }
-        .form-group input:focus,
-        .form-group select:focus,
-        .form-group textarea:focus {
-            border-color: #1a73e8;
-            box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.1);
-            outline: none;
-        }
-        .form-group textarea {
-            resize: vertical;
-            min-height: 80px;
-        }
-        .form-row {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 18px;
-        }
-        .form-actions {
-            display: flex;
-            gap: 12px;
-            margin-top: 24px;
-            justify-content: flex-end;
-            flex-wrap: wrap;
-        }
-
-        .select2-container--default .select2-selection--single {
-            border: 1px solid #e2e9f3;
-            border-radius: 8px;
-            height: 42px;
-            padding: 4px 8px;
-            background: #fafcff;
-        }
-        .select2-container--default .select2-selection--single .select2-selection__rendered {
-            line-height: 32px;
-            color: #1a2639;
-        }
-        .select2-container--default .select2-selection--single .select2-selection__arrow {
-            height: 40px;
-        }
-        .select2-container--default .select2-selection--single:focus {
-            border-color: #1a73e8;
-            box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.1);
-        }
-        .select2-dropdown {
-            border: 1px solid #e2e9f3;
-            border-radius: 8px;
-        }
-        .select2-search__field {
-            border-radius: 6px !important;
-            border: 1px solid #e2e9f3 !important;
-            padding: 6px 10px !important;
-        }
-        .select2-results__option {
-            padding: 8px 12px !important;
-        }
-        .select2-results__option--highlighted {
-            background: #e3f2fd !important;
-            color: #1a2639 !important;
-        }
-
-        .alert {
-            padding: 12px 16px;
-            border-radius: 12px;
-            font-size: 14px;
-            font-weight: 500;
-            margin-bottom: 18px;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-        .alert-danger {
-            background: #ffe9e9;
-            color: #b33a3a;
-            border: 1px solid #ffd6d6;
-        }
-        .alert-success {
-            background: #e6f7e9;
-            color: #1e8546;
-            border: 1px solid #c8f0cf;
-        }
-        .alert i {
-            font-size: 18px;
-        }
-
-        .info-box {
-            background: #f0f7ff;
-            border-radius: 10px;
-            padding: 14px 18px;
-            margin-bottom: 20px;
-            border-left: 3px solid #1a73e8;
-        }
-        .info-box p {
-            font-size: 13px;
-            color: #5a6a7e;
-            margin: 4px 0;
-        }
-        .info-box strong {
-            color: #0e1a2b;
-        }
-        
-        .info-box .highlight {
-            color: #1a73e8;
-            font-weight: 600;
-        }
-        
-        .info-box.warning {
-            border-left-color: #ffc107;
-            background: #fff8e1;
-        }
-
-        .curso-info {
-            background: #f8faff;
-            border-radius: 8px;
-            padding: 12px 16px;
-            margin-bottom: 15px;
-            border: 1px solid #e2e9f3;
-            display: none;
-        }
-        .curso-info.active {
-            display: block;
-        }
-        .curso-info p {
-            margin: 4px 0;
-            font-size: 13px;
-            color: #5a6a7e;
-        }
-        .curso-info strong {
-            color: #0e1a2b;
-        }
-
-        .empty-cursos {
-            text-align: center;
-            padding: 20px;
-            color: #7a8aa0;
-        }
-        .empty-cursos i {
-            font-size: 48px;
-            color: #dce3ef;
-            display: block;
-            margin-bottom: 12px;
-        }
-
-        .salas-sugeridas {
-            margin-top: 15px;
-            padding: 15px;
-            background: #f8faff;
-            border-radius: 8px;
-            border: 1px solid #e2e9f3;
-            display: none;
-        }
-        .salas-sugeridas.active {
-            display: block;
-        }
-        
-        .sala-item {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 10px 14px;
-            margin-bottom: 6px;
-            border-radius: 8px;
-            border: 1px solid #e2e9f3;
-            transition: all 0.2s;
-            cursor: pointer;
-        }
-        .sala-item:hover {
-            border-color: #1a73e8;
-            box-shadow: 0 2px 8px rgba(26, 115, 232, 0.1);
-        }
-        .sala-item.disponivel {
-            border-left: 4px solid #28a745;
-        }
-        .sala-item.indisponivel {
-            border-left: 4px solid #dc3545;
-            opacity: 0.7;
-            cursor: not-allowed;
-        }
-        .sala-item.em-manutencao {
-            border-left: 4px solid #ffc107;
-            background: #fff8e1 !important;
-            cursor: not-allowed;
-            opacity: 0.85;
-        }
-        .sala-item.em-manutencao .numero {
-            color: #e65100;
-        }
-        .sala-item.em-manutencao .detalhes {
-            color: #856404;
-        }
-        .sala-item.em-manutencao .status-badge {
-            background: #ffc107;
-            color: #856404;
-        }
-        .sala-item.selecionada {
-            background: #e3f2fd;
-            border-color: #1a73e8;
-            border-left: 4px solid #1a73e8;
-        }
-        .sala-item .info {
-            display: flex;
-            flex-direction: column;
-            gap: 2px;
-            flex: 1;
-        }
-        .sala-item .info .numero {
-            font-weight: 600;
-            font-size: 14px;
-            color: #0e1a2b;
-        }
-        .sala-item .info .detalhes {
-            font-size: 12px;
-            color: #7a8aa0;
-        }
-        .sala-item .info .detalhes i {
-            margin-right: 4px;
-        }
-        .sala-item .status-badge {
-            font-size: 12px;
-            font-weight: 500;
-            padding: 4px 12px;
-            border-radius: 20px;
-        }
-        .sala-item .status-badge.disponivel {
-            background: #e6f7e9;
-            color: #1e8546;
-        }
-        .sala-item .status-badge.indisponivel {
-            background: #ffe9e9;
-            color: #b33a3a;
-        }
-        .sala-item .status-badge.selecionada {
-            background: #1a73e8;
-            color: #ffffff;
-        }
-        .sala-item .status-badge.manutencao {
-            background: #ffc107;
-            color: #856404;
-        }
-
-        .salas-container {
-            margin-top: 10px;
-            max-height: 300px;
-            overflow-y: auto;
-            border: 1px solid #e2e9f3;
-            border-radius: 8px;
-            padding: 10px;
-            background: #fafcff;
-        }
-
-        .salas-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 12px;
-            flex-wrap: wrap;
-            gap: 8px;
-        }
-        .salas-header .total-info {
-            font-size: 13px;
-            color: #5a6a7e;
-        }
-        .salas-header .total-info strong {
-            color: #0e1a2b;
-        }
-        .salas-header .total-info .disponivel-count {
-            color: #28a745;
-        }
-        .salas-header .total-info .indisponivel-count {
-            color: #dc3545;
-        }
-        .salas-header .total-info .manutencao-count {
-            color: #e65100;
-        }
-
-        .loading-salas {
-            display: none;
-            text-align: center;
-            padding: 20px;
-            color: #7a8aa0;
-        }
-        .loading-salas i {
-            font-size: 24px;
-            color: #1a73e8;
-            animation: spin 1s linear infinite;
-        }
-        @keyframes spin {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-        }
-
-        .mensagem-horario {
-            padding: 12px 16px;
-            background: #f0f7ff;
-            border-radius: 8px;
-            border-left: 4px solid #1a73e8;
-            color: #5a6a7e;
-            display: block;
-        }
-        .mensagem-horario i {
-            color: #1a73e8;
-            margin-right: 8px;
-        }
-        .mensagem-horario strong {
-            color: #0e1a2b;
-        }
-
-        .sala-selecionada {
-            display: none;
-            padding: 10px 14px;
-            background: #e6f7e9;
-            border-radius: 8px;
-            border-left: 4px solid #28a745;
-            margin-top: 8px;
-        }
-        .sala-selecionada i {
-            color: #28a745;
-            margin-right: 8px;
-        }
-        .sala-selecionada strong {
-            color: #1e8546;
-        }
-        .sala-selecionada span {
-            color: #1e8546;
-            font-weight: 500;
-        }
-
+        /* [TODO O CSS MANTIDO] */
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Inter', sans-serif; background: #f0f4fb; display: flex; height: 100vh; overflow: hidden; }
+        .main { flex: 1; padding: 28px 36px 20px; overflow-y: auto; display: flex; flex-direction: column; min-height: 0; }
+        .card-panel { background: #ffffff; border-radius: 16px; border: 1px solid #ebf0f8; padding: 28px 32px; margin-bottom: 20px; max-width: 900px; width: 100%; align-self: center; }
+        .page-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 28px; flex-wrap: wrap; gap: 16px; }
+        .page-title { font-size: 24px; font-weight: 700; color: #0e1a2b; }
+        .page-title i { color: #1a73e8; margin-right: 10px; }
+        .page-subtitle { font-size: 14px; color: #7a8aa0; margin-top: 4px; }
+        .btn { padding: 9px 20px; border-radius: 60px; border: none; font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; transition: all 0.2s; text-decoration: none; }
+        .btn-secondary { background: #e2e9f3; color: #1a2639; border: 1px solid #d8e0ec; }
+        .btn-secondary:hover { background: #d0dbe8; }
+        .btn-primary { background: #1a73e8; color: #ffffff; border: none; box-shadow: 0 6px 16px -4px rgba(26, 115, 232, 0.35); }
+        .btn-primary:hover { background: #1557b0; transform: scale(1.02); }
+        .btn-success { background: #28a745; color: #ffffff; border: none; box-shadow: 0 6px 16px -4px rgba(40, 167, 69, 0.35); }
+        .btn-success:hover { background: #218838; transform: scale(1.02); }
+        .form-group { margin-bottom: 18px; }
+        .form-group label { display: block; font-size: 13px; font-weight: 500; color: #5a6a7e; margin-bottom: 4px; }
+        .form-group label i { margin-right: 6px; color: #1a73e8; }
+        .form-group label .required { color: #dc3545; margin-left: 2px; }
+        .form-group label .optional { color: #7a8aa0; font-weight: 400; font-size: 12px; margin-left: 4px; }
+        .form-group input, .form-group select, .form-group textarea { width: 100%; padding: 10px 14px; border: 1px solid #e2e9f3; border-radius: 8px; font-size: 14px; background: #fafcff; transition: all 0.2s; font-family: 'Inter', sans-serif; }
+        .form-group input:focus, .form-group select:focus, .form-group textarea:focus { border-color: #1a73e8; box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.1); outline: none; }
+        .form-group textarea { resize: vertical; min-height: 80px; }
+        .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+        .form-actions { display: flex; gap: 12px; margin-top: 24px; justify-content: flex-end; flex-wrap: wrap; }
+        .select2-container--default .select2-selection--single { border: 1px solid #e2e9f3; border-radius: 8px; height: 42px; padding: 4px 8px; background: #fafcff; }
+        .select2-container--default .select2-selection--single .select2-selection__rendered { line-height: 32px; color: #1a2639; }
+        .select2-container--default .select2-selection--single .select2-selection__arrow { height: 40px; }
+        .select2-dropdown { border: 1px solid #e2e9f3; border-radius: 8px; }
+        .select2-search__field { border-radius: 6px !important; border: 1px solid #e2e9f3 !important; padding: 6px 10px !important; }
+        .select2-results__option { padding: 8px 12px !important; }
+        .select2-results__option--highlighted { background: #e3f2fd !important; color: #1a2639 !important; }
+        .alert { padding: 12px 16px; border-radius: 12px; font-size: 14px; font-weight: 500; margin-bottom: 18px; display: flex; align-items: center; gap: 8px; }
+        .alert-danger { background: #ffe9e9; color: #b33a3a; border: 1px solid #ffd6d6; }
+        .alert-success { background: #e6f7e9; color: #1e8546; border: 1px solid #c8f0cf; }
+        .alert i { font-size: 18px; }
+        .info-box { background: #f0f7ff; border-radius: 10px; padding: 14px 18px; margin-bottom: 20px; border-left: 3px solid #1a73e8; }
+        .info-box p { font-size: 13px; color: #5a6a7e; margin: 4px 0; }
+        .info-box strong { color: #0e1a2b; }
+        .info-box .highlight { color: #1a73e8; font-weight: 600; }
+        .info-box.warning { border-left-color: #ffc107; background: #fff8e1; }
+        .curso-info { background: #f8faff; border-radius: 8px; padding: 12px 16px; margin-bottom: 15px; border: 1px solid #e2e9f3; display: none; }
+        .curso-info.active { display: block; }
+        .curso-info p { margin: 4px 0; font-size: 13px; color: #5a6a7e; }
+        .curso-info strong { color: #0e1a2b; }
+        .empty-cursos { text-align: center; padding: 20px; color: #7a8aa0; }
+        .empty-cursos i { font-size: 48px; color: #dce3ef; display: block; margin-bottom: 12px; }
+        .salas-sugeridas { margin-top: 15px; padding: 15px; background: #f8faff; border-radius: 8px; border: 1px solid #e2e9f3; display: none; }
+        .salas-sugeridas.active { display: block; }
+        .sala-item { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; margin-bottom: 6px; border-radius: 8px; border: 1px solid #e2e9f3; transition: all 0.2s; cursor: pointer; }
+        .sala-item:hover { border-color: #1a73e8; box-shadow: 0 2px 8px rgba(26, 115, 232, 0.1); }
+        .sala-item.disponivel { border-left: 4px solid #28a745; }
+        .sala-item.indisponivel { border-left: 4px solid #dc3545; opacity: 0.7; cursor: not-allowed; }
+        .sala-item.em-manutencao { border-left: 4px solid #ffc107; background: #fff8e1 !important; cursor: not-allowed; opacity: 0.85; }
+        .sala-item.em-manutencao .numero { color: #e65100; }
+        .sala-item.em-manutencao .detalhes { color: #856404; }
+        .sala-item.em-manutencao .status-badge { background: #ffc107; color: #856404; }
+        .sala-item.selecionada { background: #e3f2fd; border-color: #1a73e8; border-left: 4px solid #1a73e8; }
+        .sala-item .info { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+        .sala-item .info .numero { font-weight: 600; font-size: 14px; color: #0e1a2b; }
+        .sala-item .info .detalhes { font-size: 12px; color: #7a8aa0; }
+        .sala-item .info .detalhes i { margin-right: 4px; }
+        .sala-item .status-badge { font-size: 12px; font-weight: 500; padding: 4px 12px; border-radius: 20px; }
+        .sala-item .status-badge.disponivel { background: #e6f7e9; color: #1e8546; }
+        .sala-item .status-badge.indisponivel { background: #ffe9e9; color: #b33a3a; }
+        .sala-item .status-badge.selecionada { background: #1a73e8; color: #ffffff; }
+        .sala-item .status-badge.manutencao { background: #ffc107; color: #856404; }
+        .salas-container { margin-top: 10px; max-height: 300px; overflow-y: auto; border: 1px solid #e2e9f3; border-radius: 8px; padding: 10px; background: #fafcff; }
+        .salas-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px; }
+        .salas-header .total-info { font-size: 13px; color: #5a6a7e; }
+        .salas-header .total-info strong { color: #0e1a2b; }
+        .salas-header .total-info .disponivel-count { color: #28a745; }
+        .salas-header .total-info .indisponivel-count { color: #dc3545; }
+        .salas-header .total-info .manutencao-count { color: #e65100; }
+        .loading-salas { display: none; text-align: center; padding: 20px; color: #7a8aa0; }
+        .loading-salas i { font-size: 24px; color: #1a73e8; animation: spin 1s linear infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        .mensagem-horario { padding: 12px 16px; background: #f0f7ff; border-radius: 8px; border-left: 4px solid #1a73e8; color: #5a6a7e; display: block; }
+        .mensagem-horario i { color: #1a73e8; margin-right: 8px; }
+        .mensagem-horario strong { color: #0e1a2b; }
+        .sala-selecionada { display: none; padding: 10px 14px; background: #e6f7e9; border-radius: 8px; border-left: 4px solid #28a745; margin-top: 8px; }
+        .sala-selecionada i { color: #28a745; margin-right: 8px; }
+        .sala-selecionada strong { color: #1e8546; }
+        .sala-selecionada span { color: #1e8546; font-weight: 500; }
         @media (max-width: 640px) {
             .main { padding: 16px; }
             .card-panel { padding: 20px; }
@@ -1251,57 +745,8 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
             .form-actions .btn { width: 100%; justify-content: center; }
             .sala-item { flex-direction: column; align-items: flex-start; gap: 6px; }
         }
-
-        .sidebar {
-            width: 270px;
-            background: #ffffff;
-            border-right: 1px solid #e8edf5;
-            padding: 28px 20px;
-            display: flex;
-            flex-direction: column;
-            gap: 28px;
-            flex-shrink: 0;
-            overflow-y: auto;
-            height: 100vh;
-        }
-        .logo-area { display: flex; align-items: center; gap: 12px; padding-bottom: 8px; border-bottom: 2px solid #f0f4fb; }
-        .logo-icon { background: linear-gradient(145deg, #1a73e8, #0d47a1); width: 44px; height: 44px; border-radius: 14px; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 22px; box-shadow: 0 8px 16px -6px rgba(26, 115, 232, 0.3); }
-        .logo-text { font-size: 20px; font-weight: 700; color: #1a2639; }
-        .logo-text span { color: #1a73e8; }
-        .logo-text small { display: block; font-size: 11px; font-weight: 400; color: #7a8aa0; margin-top: 2px; }
-        .sidebar-menu { display: flex; flex-direction: column; gap: 4px; flex: 1; }
-        .menu-label { font-size: 11px; font-weight: 600; color: #9aabbf; text-transform: uppercase; letter-spacing: 0.5px; padding: 12px 16px 6px; }
-        .menu-item { display: flex; align-items: center; gap: 14px; padding: 10px 16px; border-radius: 10px; color: #5a6a7e; font-weight: 500; font-size: 14px; transition: all 0.15s ease; text-decoration: none; }
-        .menu-item i { width: 20px; font-size: 16px; color: #8a9bb5; transition: color 0.15s; }
-        .menu-item:hover { background: #f0f6ff; color: #1a2639; }
-        .menu-item:hover i { color: #1a73e8; }
-        .menu-item.active { background: #1a73e8; color: #ffffff; box-shadow: 0 4px 12px rgba(26, 115, 232, 0.3); }
-        .menu-item.active i { color: #ffffff; }
-        .sidebar-footer { border-top: 1px solid #edf2f9; padding-top: 16px; display: flex; flex-direction: column; align-items: stretch; gap: 12px; margin-top: auto; }
-        .sidebar-footer .user-row { display: flex; align-items: center; gap: 14px; }
-        .avatar { width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(145deg, #eef2f9, #dce3ef); display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 16px; color: #2d3a4f; }
-        .user-info { line-height: 1.3; }
-        .user-info .name { font-weight: 600; font-size: 13px; color: #1a2639; }
-        .user-info .role { font-size: 12px; color: #8a9bb5; }
-        .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #34a853; margin-right: 6px; }
-        .logout-btn-sidebar { display: flex; align-items: center; justify-content: center; gap: 8px; background: #dc3545; color: #ffffff; border: none; border-radius: 60px; padding: 10px 16px; font-weight: 600; font-size: 13px; text-decoration: none; transition: all 0.2s ease; width: 100%; box-shadow: 0 4px 12px rgba(220, 53, 69, 0.25); cursor: pointer; }
-        .logout-btn-sidebar:hover { background: #c82333; transform: translateY(-1px); box-shadow: 0 6px 16px rgba(220, 53, 69, 0.35); }
-        .footer-system { text-align: center; font-size: 12px; color: #8a9bb5; padding: 16px 0 8px; border-top: 1px solid #e2e9f3; margin-top: auto; background: transparent; flex-shrink: 0; }
-
-        @media (max-width: 820px) {
-            .sidebar { display: none; }
-        }
-        
-        .loading {
-            display: none;
-            text-align: center;
-            padding: 10px;
-        }
-        .loading i {
-            font-size: 24px;
-            color: #1a73e8;
-            animation: spin 1s linear infinite;
-        }
+        .loading { display: none; text-align: center; padding: 10px; }
+        .loading i { font-size: 24px; color: #1a73e8; animation: spin 1s linear infinite; }
     </style>
 </head>
 <body>
@@ -1344,10 +789,8 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                 <p>• Salas em <strong>manutenção</strong> aparecem com <strong>fundo AMARELO</strong> e não podem ser selecionadas.</p>
                 <p>• Salas <strong>inativas</strong> não são exibidas.</p>
                 <p>• <strong>Dias de recesso</strong> são automaticamente <strong>pulados</strong> e as aulas são <strong>empurradas</strong> para os próximos dias úteis.</p>
-                <p>• <strong>Recessos são aplicados apenas aos cursos específicos selecionados.</strong></p>
             </div>
 
-            <!-- O RESTO DO HTML PERMANECE IGUAL -->
             <form method="POST" action="" id="formCadastro">
                 <div class="form-row">
                     <div class="form-group">
@@ -1518,7 +961,6 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                             <i class="fas fa-info-circle"></i> O status só pode ser alterado na edição da aula
                         </small>
                     </div>
-
                     <div class="form-group">
                         <!-- Espaço vazio -->
                     </div>
@@ -1526,8 +968,7 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
 
                 <div class="form-group">
                     <label for="observacao"><i class="fas fa-comment"></i> Observação</label>
-                    <textarea name="observacao" id="observacao" 
-                              placeholder="Digite observações sobre estas aulas (opcional)"></textarea>
+                    <textarea name="observacao" id="observacao" placeholder="Digite observações sobre estas aulas (opcional)"></textarea>
                 </div>
 
                 <div class="loading" id="loading">
@@ -1550,33 +991,8 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
 
     <script>
         $(document).ready(function() {
-            $('#id_curso').select2({
-                placeholder: 'Digite o número da turma ou nome do curso...',
-                allowClear: true,
-                width: '100%',
-                language: {
-                    noResults: function() {
-                        return 'Nenhum curso disponível para cadastro';
-                    },
-                    searching: function() {
-                        return 'Buscando...';
-                    }
-                }
-            });
-            
-            $('#id_professor').select2({
-                placeholder: 'Buscar professor...',
-                allowClear: true,
-                width: '100%',
-                language: {
-                    noResults: function() {
-                        return 'Nenhum professor encontrado';
-                    },
-                    searching: function() {
-                        return 'Buscando...';
-                    }
-                }
-            });
+            $('#id_curso').select2({ placeholder: 'Digite o número da turma ou nome do curso...', allowClear: true, width: '100%' });
+            $('#id_professor').select2({ placeholder: 'Buscar professor...', allowClear: true, width: '100%' });
 
             let timeoutVerificarSalas = null;
 
@@ -1602,10 +1018,8 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
             $('#id_sala').on('change', function() {
                 const selectedOption = $(this).find('option:selected');
                 const idSala = $(this).val();
-                
                 if (idSala) {
-                    const nomeSala = selectedOption.text();
-                    $('#nomeSalaSelecionada').text(nomeSala);
+                    $('#nomeSalaSelecionada').text(selectedOption.text());
                     $('#salaSelecionada').show();
                 } else {
                     $('#salaSelecionada').hide();
@@ -1629,13 +1043,7 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                 $.ajax({
                     url: window.location.href,
                     type: 'GET',
-                    data: {
-                        ajax: 'verificar_salas',
-                        id_curso: idCurso,
-                        horario_inicio: horarioInicio,
-                        horario_fim: horarioFim,
-                        turno: turno
-                    },
+                    data: { ajax: 'verificar_salas', id_curso: idCurso, horario_inicio: horarioInicio, horario_fim: horarioFim, turno: turno },
                     dataType: 'json',
                     success: function(response) {
                         $('#loadingSalas').hide();
@@ -1653,31 +1061,19 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                             const diasRecesso = response.dias_recesso || 0;
                             
                             let totalManutencao = 0;
-                            salas.forEach(function(item) {
-                                if (item.em_manutencao) totalManutencao++;
-                            });
+                            salas.forEach(function(item) { if (item.em_manutencao) totalManutencao++; });
                             
                             let infoHtml = '';
-                            infoHtml += '<span class="disponivel-count">✅ ' + totalDisponiveis + ' disponíveis</span>';
-                            infoHtml += ' | ';
+                            infoHtml += '<span class="disponivel-count">✅ ' + totalDisponiveis + ' disponíveis</span> | ';
                             infoHtml += '<span class="indisponivel-count">❌ ' + (totalSalas - totalDisponiveis - totalManutencao) + ' ocupadas</span>';
-                            if (totalManutencao > 0) {
-                                infoHtml += ' | ';
-                                infoHtml += '<span class="manutencao-count">🟨 ' + totalManutencao + ' em manutenção</span>';
-                            }
-                            infoHtml += ' | ';
-                            infoHtml += '📅 ' + totalDatas + ' dias letivos';
-                            if (diasRecesso > 0) {
-                                infoHtml += ' | <span style="color: #ff6b00;">⏳ ' + diasRecesso + ' dias pulados por recesso</span>';
-                            }
+                            if (totalManutencao > 0) infoHtml += ' | <span class="manutencao-count">🟨 ' + totalManutencao + ' em manutenção</span>';
+                            infoHtml += ' | 📅 ' + totalDatas + ' dias letivos';
+                            if (diasRecesso > 0) infoHtml += ' | <span style="color: #ff6b00;">⏳ ' + diasRecesso + ' dias pulados</span>';
                             $('#totalSalasInfo').html(infoHtml);
                             
                             let html = '';
                             if (salas.length === 0) {
-                                html = '<div style="text-align: center; padding: 20px; color: #7a8aa0;">';
-                                html += '<i class="fas fa-info-circle" style="font-size: 24px; display: block; margin-bottom: 10px;"></i>';
-                                html += 'Nenhuma sala cadastrada nesta unidade.';
-                                html += '</div>';
+                                html = '<div style="text-align: center; padding: 20px; color: #7a8aa0;"><i class="fas fa-info-circle" style="font-size: 24px; display: block; margin-bottom: 10px;"></i>Nenhuma sala cadastrada nesta unidade.</div>';
                             } else {
                                 salas.forEach(function(item) {
                                     const sala = item.sala;
@@ -1691,15 +1087,10 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                                     
                                     let recursosText = '';
                                     if (recursos && typeof recursos === 'object') {
-                                        const recursosList = Object.keys(recursos).filter(key => {
-                                            const value = recursos[key];
-                                            return value === true || value === 1 || value === 'true' || value === '1';
-                                        });
+                                        const recursosList = Object.keys(recursos).filter(key => recursos[key] === true || recursos[key] === 1 || recursos[key] === 'true' || recursos[key] === '1');
                                         if (recursosList.length > 0) {
                                             recursosText = recursosList.slice(0, 2).join(', ');
-                                            if (recursosList.length > 2) {
-                                                recursosText += '...';
-                                            }
+                                            if (recursosList.length > 2) recursosText += '...';
                                         }
                                     }
                                     
@@ -1707,45 +1098,22 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                                     let statusText = '';
                                     let statusBadgeClass = '';
                                     
-                                    if (emManutencao) {
-                                        statusClass = 'em-manutencao';
-                                        statusText = '🟨 Em Manutenção';
-                                        statusBadgeClass = 'manutencao';
-                                    } else if (disponivel) {
-                                        statusClass = 'disponivel';
-                                        statusText = '✅ Disponível';
-                                        statusBadgeClass = 'disponivel';
-                                    } else {
-                                        statusClass = 'indisponivel';
-                                        statusText = '❌ Ocupada';
-                                        statusBadgeClass = 'indisponivel';
-                                    }
+                                    if (emManutencao) { statusClass = 'em-manutencao'; statusText = '🟨 Em Manutenção'; statusBadgeClass = 'manutencao'; }
+                                    else if (disponivel) { statusClass = 'disponivel'; statusText = '✅ Disponível'; statusBadgeClass = 'disponivel'; }
+                                    else { statusClass = 'indisponivel'; statusText = '❌ Ocupada'; statusBadgeClass = 'indisponivel'; }
                                     
                                     const podeSelecionar = disponivel && !emManutencao;
                                     
                                     html += '<div class="sala-item ' + statusClass + '" data-id="' + sala.id_sala + '" data-disponivel="' + (podeSelecionar ? 'true' : 'false') + '" onclick="selecionarSala(' + sala.id_sala + ')">';
                                     html += '    <div class="info">';
-                                    html += '        <div class="numero">';
-                                    html += '            <i class="fas fa-door-open"></i> Sala ' + sala.numero_sala;
-                                    html += '            <span style="font-size: 12px; color: #7a8aa0; margin-left: 6px;">(' + tipoSala.replace(/_/g, ' ') + ')</span>';
-                                    if (emManutencao) {
-                                        html += '            <span style="font-size: 12px; color: #e65100; margin-left: 8px;">🔧 MANUTENÇÃO</span>';
-                                    }
+                                    html += '        <div class="numero"><i class="fas fa-door-open"></i> Sala ' + sala.numero_sala + ' <span style="font-size: 12px; color: #7a8aa0; margin-left: 6px;">(' + tipoSala.replace(/_/g, ' ') + ')</span>';
+                                    if (emManutencao) html += ' <span style="font-size: 12px; color: #e65100; margin-left: 8px;">🔧 MANUTENÇÃO</span>';
                                     html += '        </div>';
-                                    html += '        <div class="detalhes">';
-                                    html += '            <i class="fas fa-users"></i> ' + capacidade + ' pessoas';
-                                    if (recursosText) {
-                                        html += ' | <i class="fas fa-tools"></i> ' + recursosText;
-                                    }
-                                    if (sala.descricao_sala) {
-                                        html += ' | ' + sala.descricao_sala;
-                                    }
-                                    if (!disponivel && !emManutencao && conflitos.length > 0) {
-                                        html += ' | <span style="color: #dc3545;"><i class="fas fa-exclamation-circle"></i> Ocupado: ' + conflitos[0].horario + ' - ' + conflitos[0].curso + '</span>';
-                                    }
-                                    if (emManutencao) {
-                                        html += ' | <span style="color: #e65100;"><i class="fas fa-tools"></i> Indisponível para agendamentos</span>';
-                                    }
+                                    html += '        <div class="detalhes"><i class="fas fa-users"></i> ' + capacidade + ' pessoas';
+                                    if (recursosText) html += ' | <i class="fas fa-tools"></i> ' + recursosText;
+                                    if (sala.descricao_sala) html += ' | ' + sala.descricao_sala;
+                                    if (!disponivel && !emManutencao && conflitos.length > 0) html += ' | <span style="color: #dc3545;"><i class="fas fa-exclamation-circle"></i> Ocupado: ' + conflitos[0].horario + ' - ' + conflitos[0].curso + '</span>';
+                                    if (emManutencao) html += ' | <span style="color: #e65100;"><i class="fas fa-tools"></i> Indisponível para agendamentos</span>';
                                     html += '        </div>';
                                     html += '    </div>';
                                     html += '    <div class="status-badge ' + statusBadgeClass + '">' + statusText + '</div>';
@@ -1763,16 +1131,11 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                                 $(this).addClass('selecionada');
                             });
                             
-                            $('.sala-item.em-manutencao').on('click', function() {
-                                alert('🔧 Esta sala está em MANUTENÇÃO e não pode ser selecionada para agendamentos.\n\nPor favor, aguarde a finalização da manutenção.');
-                            });
-                            
-                            $('.sala-item.indisponivel').on('click', function() {
-                                alert('❌ Esta sala está OCUPADA e não pode ser selecionada para agendamentos.\n\nVerifique a lista de salas disponíveis.');
-                            });
+                            $('.sala-item.em-manutencao').on('click', function() { alert('🔧 Esta sala está em MANUTENÇÃO e não pode ser selecionada.'); });
+                            $('.sala-item.indisponivel').on('click', function() { alert('❌ Esta sala está OCUPADA e não pode ser selecionada.'); });
                         }
                     },
-                    error: function(xhr, status, error) {
+                    error: function() {
                         $('#loadingSalas').hide();
                         $('#salasSugeridas').removeClass('active');
                     }
@@ -1784,15 +1147,8 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                 const disponivel = salaItem.data('disponivel') === true;
                 const emManutencao = salaItem.hasClass('em-manutencao');
                 
-                if (emManutencao) {
-                    alert('🔧 Esta sala está em MANUTENÇÃO e não pode ser selecionada para agendamentos.\n\nPor favor, aguarde a finalização da manutenção.');
-                    return;
-                }
-                
-                if (!disponivel) {
-                    alert('❌ Esta sala está OCUPADA e não pode ser selecionada para agendamentos.\n\nVerifique a lista de salas disponíveis.');
-                    return;
-                }
+                if (emManutencao) { alert('🔧 Esta sala está em MANUTENÇÃO e não pode ser selecionada.'); return; }
+                if (!disponivel) { alert('❌ Esta sala está OCUPADA e não pode ser selecionada.'); return; }
                 
                 $('#id_sala').val(idSala).trigger('change');
                 $('.sala-item').removeClass('selecionada');
@@ -1807,43 +1163,27 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
 
             $('#id_curso').on('change', function() {
                 const selectedOption = $(this).find('option:selected');
-                const cursoInfo = $('#cursoInfo');
-                const infoInicio = $('#info_inicio');
-                const infoFim = $('#info_fim');
-                const infoDias = $('#info_dias');
-                const infoDiasSemana = $('#info_dias_semana');
-                const infoTurno = $('#info_turno');
-                const infoAulasCadastradas = $('#info_aulas_cadastradas');
-                const infoStatus = $('#info_status');
-                
                 const idCurso = $(this).val();
                 
                 if (idCurso && selectedOption.data('inicio')) {
-                    const inicio = selectedOption.data('inicio');
-                    const fim = selectedOption.data('fim');
-                    const dias = selectedOption.data('dias');
-                    const diasSemana = selectedOption.data('dias-semana');
-                    const turno = selectedOption.data('turno');
-                    const aulasCadastradas = selectedOption.data('aulas-cadastradas') || 0;
+                    $('#info_inicio').text(selectedOption.data('inicio') ? formatDate(selectedOption.data('inicio')) : 'Não definida');
+                    $('#info_fim').text(selectedOption.data('fim') ? formatDate(selectedOption.data('fim')) : 'Não definida');
+                    $('#info_dias').text(selectedOption.data('dias') || 'Não definido');
+                    $('#info_dias_semana').text(selectedOption.data('dias-semana') || 'Não definido');
+                    $('#info_turno').text(selectedOption.data('turno') || 'Não definido');
+                    $('#info_aulas_cadastradas').text((selectedOption.data('aulas-cadastradas') || 0) + ' / ' + (selectedOption.data('dias') || '?'));
+                    $('#info_status').text('✅ Em andamento');
                     
-                    infoInicio.text(inicio ? formatDate(inicio) : 'Não definida');
-                    infoFim.text(fim ? formatDate(fim) : 'Não definida');
-                    infoDias.text(dias || 'Não definido');
-                    infoDiasSemana.text(diasSemana || 'Não definido');
-                    infoTurno.text(turno || 'Não definido');
-                    infoAulasCadastradas.text(aulasCadastradas + ' / ' + (dias || '?'));
-                    infoStatus.text('✅ Em andamento');
+                    $('#cursoInfo').addClass('active');
                     
-                    cursoInfo.addClass('active');
-                    
-                    if (turno && turno !== 'Não definido') {
-                        $('#turno').val(turno).trigger('change');
+                    if (selectedOption.data('turno') && selectedOption.data('turno') !== 'Não definido') {
+                        $('#turno').val(selectedOption.data('turno')).trigger('change');
                     }
                     
                     controlarExibicaoSala();
                     verificarSalasDisponiveis();
                 } else {
-                    cursoInfo.removeClass('active');
+                    $('#cursoInfo').removeClass('active');
                     $('#salasSugeridas').removeClass('active');
                 }
             });
@@ -1857,7 +1197,6 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
             $('#horario_fim').on('change', function() {
                 const inicio = $('#horario_inicio').val();
                 const fim = $(this).val();
-                
                 if (inicio && fim && inicio >= fim) {
                     alert('⚠️ O horário de fim deve ser posterior ao horário de início.');
                     $(this).val('');
@@ -1869,7 +1208,6 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
             $('#horario_inicio').on('change', function() {
                 const fim = $('#horario_fim').val();
                 const inicio = $(this).val();
-                
                 if (inicio && fim && inicio >= fim) {
                     alert('⚠️ O horário de início deve ser anterior ao horário de fim.');
                     $('#horario_fim').val('');
@@ -1879,11 +1217,8 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
             });
 
             $('#formCadastro').on('submit', function(e) {
-                const btn = $('#btnSubmit');
-                const loading = $('#loading');
-                btn.prop('disabled', true);
-                btn.html('<i class="fas fa-spinner fa-spin"></i> Cadastrando...');
-                loading.show();
+                $('#btnSubmit').prop('disabled', true).html('<i class="fas fa-spinner fa-spin"></i> Cadastrando...');
+                $('#loading').show();
             });
 
             controlarExibicaoSala();

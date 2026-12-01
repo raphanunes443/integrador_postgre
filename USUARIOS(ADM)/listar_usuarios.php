@@ -10,10 +10,12 @@ if (session_status() === PHP_SESSION_NONE) {
 
 require_once __DIR__ . '/../conexao_banco.php';
 
+// 1. MIDDLEWARE DE VERIFICAÇÃO DE UNIDADE
+require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
+
 // ============================================================
 // 2. VERIFICAR LOGIN E PERMISSÃO
 // ============================================================
-
 if (!isLoggedIn()) {
     setMessage('error', 'Você precisa estar logado para acessar esta página.');
     redirect('../AUTENTIFICACAO_ACESSO/realizar_login.php');
@@ -31,71 +33,39 @@ if (!in_array($tipo_usuario, $tipos_permitidos)) {
 // ============================================================
 // 3. VARIÁVEIS DO SISTEMA
 // ============================================================
-
 $id_cliente = $_SESSION['id_cliente'] ?? 0;
 $id_usuario_logado = $_SESSION['id_usuario'] ?? 0;
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
-// Se não tiver unidade definida, buscar a primeira
-if (empty($id_unidade_usuario)) {
-    try {
-        $stmt = $conn->prepare("SELECT id_unidade FROM unidades WHERE id_cliente = ? ORDER BY id_unidade LIMIT 1");
-        $stmt->execute([$id_cliente]);
-        $unidade = $stmt->fetch();
-        $id_unidade_usuario = $unidade ? $unidade['id_unidade'] : 0;
-        $_SESSION['usuario_unidade'] = $id_unidade_usuario;
-    } catch (PDOException $e) {
-        $id_unidade_usuario = 0;
-    }
-}
-
 // ============================================================
 // 4. FILTROS E PAGINAÇÃO
 // ============================================================
-
 $busca = $_GET['busca'] ?? '';
 $statusFiltro = $_GET['status'] ?? '';
 $cargoFiltro = $_GET['cargo'] ?? '';
-$unidadeFiltro = $_GET['unidade'] ?? '';
-$estadoFiltro = $_GET['estado'] ?? '';
 $pagina = (int)($_GET['pagina'] ?? 1);
 $limite = 5;
 $offset = ($pagina - 1) * $limite;
 
 // ============================================================
-// 5. BUSCAR DADOS PARA FILTROS
+// 5. BUSCAR CARGOS PARA FILTRO
 // ============================================================
-
-$unidades = [];
-$estados = [];
 $cargos = [];
-
 try {
-    $stmtUnidades = $conn->prepare("SELECT id_unidade, nome_unidade, estado_unidade FROM unidades WHERE id_cliente = ? ORDER BY nome_unidade");
-    $stmtUnidades->execute([$id_cliente]);
-    $unidades = $stmtUnidades->fetchAll(PDO::FETCH_ASSOC);
-    
-    $stmtEstados = $conn->prepare("SELECT DISTINCT estado_unidade FROM unidades WHERE id_cliente = ? ORDER BY estado_unidade");
-    $stmtEstados->execute([$id_cliente]);
-    $estados = $stmtEstados->fetchAll(PDO::FETCH_COLUMN);
-    
     $stmtCargos = $conn->prepare("SELECT DISTINCT tipo_usuario FROM usuarios_sistema WHERE id_cliente = ? ORDER BY tipo_usuario");
     $stmtCargos->execute([$id_cliente]);
     $cargos = $stmtCargos->fetchAll(PDO::FETCH_COLUMN);
-} catch (PDOException $e) {
-    // Falha silenciosa para não quebrar a tela
-}
+} catch (PDOException $e) {}
 
 // ============================================================
 // 6. CONSULTAR USUÁRIOS COM FILTROS E PAGINAÇÃO
 // ============================================================
-
 $usuarios = [];
 $totalRegistros = 0;
 $totalPaginas = 0;
 
 try {
-    // Agrupa as múltiplas unidades em uma única string separada por vírgula
+    // TRAVA MULTI-TENANT: Só busca usuários vinculados à unidade da sessão
     $sql = "SELECT 
                 u.id_usuario, 
                 u.nome_usuario, 
@@ -107,21 +77,15 @@ try {
                 STRING_AGG(uni.nome_unidade, ', ') as nome_unidade,
                 STRING_AGG(uni.estado_unidade, ', ') as estado_unidade
             FROM usuarios_sistema u
-            LEFT JOIN usuarios_unidades uu ON u.id_usuario = uu.id_usuario
-            LEFT JOIN unidades uni ON uu.id_unidade = uni.id_unidade
-            WHERE u.id_cliente = :id_cliente";
+            INNER JOIN usuarios_unidades uu ON u.id_usuario = uu.id_usuario
+            INNER JOIN unidades uni ON uu.id_unidade = uni.id_unidade
+            WHERE u.id_cliente = :id_cliente
+            AND uu.id_unidade = :id_unidade"; // TRAVA MULTI-TENANT
             
-    $params = [':id_cliente' => $id_cliente];
-
-    // Restrição por unidade para gerentes (só vê usuários que compartilham a mesma unidade)
-    if ($tipo_usuario === 'gerente') {
-        $sql .= " AND u.id_usuario IN (SELECT id_usuario FROM usuarios_unidades WHERE id_unidade = :unidade_gerente)";
-        $params[':unidade_gerente'] = $id_unidade_usuario;
-    } elseif ($tipo_usuario === 'admin_cliente' && !empty($unidadeFiltro)) {
-        // Admin filtrando por unidade específica
-        $sql .= " AND u.id_usuario IN (SELECT id_usuario FROM usuarios_unidades WHERE id_unidade = :unidade_filtro)";
-        $params[':unidade_filtro'] = $unidadeFiltro;
-    }
+    $params = [
+        ':id_cliente' => $id_cliente,
+        ':id_unidade' => $id_unidade_usuario
+    ];
 
     if (!empty($statusFiltro)) {
         $sql .= " AND u.status_usuario = :status";
@@ -133,11 +97,6 @@ try {
         $params[':cargo'] = $cargoFiltro;
     }
 
-    if (!empty($estadoFiltro) && $tipo_usuario === 'admin_cliente') {
-        $sql .= " AND uni.estado_unidade = :estado";
-        $params[':estado'] = $estadoFiltro;
-    }
-
     if (!empty($busca)) {
         $sql .= " AND (u.nome_usuario ILIKE :busca OR u.email_usuario ILIKE :busca)";
         $params[':busca'] = '%' . $busca . '%';
@@ -145,7 +104,7 @@ try {
 
     $sql .= " GROUP BY u.id_usuario ORDER BY u.nome_usuario";
 
-    // Query de contagem (usando subquery para respeitar o GROUP BY)
+    // Query de contagem
     $sqlCount = "SELECT COUNT(*) FROM (" . $sql . ") AS total";
     $stmtCount = $conn->prepare($sqlCount);
     foreach ($params as $key => $value) {
@@ -175,14 +134,13 @@ try {
 }
 
 // ============================================================
-// 7. FUNÇÕES AUXILIARES (Mapeamento para a nova tabela)
+// 7. FUNÇÕES AUXILIARES
 // ============================================================
-
 function getCargoLabel($cargo) {
     $map = [
         'admin_cliente' => 'Administrador',
-        'gerente' => 'Coordenador', // No banco está gerente, mas exibimos Coordenador
-        'usuario' => 'Professor',   // No banco está usuario, mas exibimos Professor
+        'gerente' => 'Coordenador',
+        'usuario' => 'Professor',
         'secretaria' => 'Secretaria',
         'portaria' => 'Portaria'
     ];
@@ -230,7 +188,6 @@ function manterFiltros($pagina = null) {
 // ============================================================
 // 8. MENSAGENS DA SESSÃO
 // ============================================================
-
 $mensagem_sucesso = '';
 $mensagem_erro = '';
 
@@ -246,17 +203,15 @@ if ($message) {
 $titulo = 'Listar Usuários - Gerenciamento de Ambientes';
 ?>
 <?php include_once __DIR__ . '/../INCLUDES/head.php'; ?>
-<!-- [CORRIGIDO] Retornando os CSS específicos desta tela -->
 <link rel="stylesheet" href="usuarios_adm.css">
 <link rel="stylesheet" href="usuarios_adm_responsivo.css">
 <?php include_once __DIR__ . '/../INCLUDES/sidebar.php'; ?>
 
 <main class="main">
-    <!-- CABEÇALHO -->
     <header class="page-header">
         <div>
             <h1 class="page-title"><i class="fas fa-users"></i> Listar Usuários</h1>
-            <p class="page-subtitle">Gerencie os usuários cadastrados no sistema</p>
+            <p class="page-subtitle">Gerencie os usuários cadastrados na sua unidade</p>
         </div>
         <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
             <span style="font-size: 13px; color: #7a8aa0;">
@@ -268,17 +223,13 @@ $titulo = 'Listar Usuários - Gerenciamento de Ambientes';
         </div>
     </header>
 
-    <!-- ALERTAS -->
     <?php if ($mensagem_sucesso): ?>
-        <!-- [CORRIGIDO] Removido htmlspecialchars() para permitir HTML (ex.: <strong>) vindo das mensagens -->
         <div class="alert alert-success"><i class="fas fa-check-circle"></i> <?php echo $mensagem_sucesso; ?></div>
     <?php endif; ?>
     <?php if ($mensagem_erro): ?>
-        <!-- [CORRIGIDO] Removido htmlspecialchars() para permitir HTML (ex.: <strong>) vindo das mensagens -->
         <div class="alert alert-danger"><i class="fas fa-exclamation-circle"></i> <?php echo $mensagem_erro; ?></div>
     <?php endif; ?>
 
-    <!-- FILTROS -->
     <div class="card-panel" style="margin-bottom: 20px;">
         <form method="GET" action="" class="filter-form">
             <div class="form-group">
@@ -305,41 +256,17 @@ $titulo = 'Listar Usuários - Gerenciamento de Ambientes';
                     <?php endforeach; ?>
                 </select>
             </div>
-            <?php if ($tipo_usuario === 'admin_cliente'): ?>
-            <div class="form-group">
-                <label for="unidade">Unidade</label>
-                <select name="unidade" id="unidade">
-                    <option value="">Todas</option>
-                    <?php foreach ($unidades as $unidade): ?>
-                        <option value="<?php echo $unidade['id_unidade']; ?>" <?php echo $unidadeFiltro == $unidade['id_unidade'] ? 'selected' : ''; ?>>
-                            <?php echo htmlspecialchars($unidade['nome_unidade']); ?>
-                        </option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-            <div class="form-group">
-                <label for="estado">UF</label>
-                <select name="estado" id="estado">
-                    <option value="">Todos</option>
-                    <?php foreach ($estados as $uf): ?>
-                        <option value="<?php echo $uf; ?>" <?php echo $estadoFiltro === $uf ? 'selected' : ''; ?>><?php echo $uf; ?></option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-            <?php endif; ?>
             <button type="submit" class="btn btn-primary"><i class="fas fa-filter"></i> Filtrar</button>
             <a href="listar_usuarios.php" class="btn btn-danger"><i class="fas fa-times"></i> Limpar</a>
         </form>
     </div>
 
-    <!-- TABELA DE USUÁRIOS -->
     <div class="table-wrapper">
         <div class="table-header">
-            <h3><i class="fas fa-list"></i> Usuários cadastrados</h3>
+            <h3><i class="fas fa-list"></i> Usuários da Unidade</h3>
             <span style="font-size: 13px; color: #7a8aa0;">Total: <strong><?php echo $totalRegistros; ?></strong></span>
         </div>
 
-        <!-- TABELA COM SCROLL -->
         <div class="table-scroll">
             <table class="table-unidades">
                 <thead>
@@ -358,7 +285,7 @@ $titulo = 'Listar Usuários - Gerenciamento de Ambientes';
                         <tr>
                             <td colspan="7" class="empty-state">
                                 <i class="fas fa-inbox" style="font-size: 48px; color: #dce3ef; display: block; margin-bottom: 12px;"></i>
-                                Nenhum usuário encontrado.
+                                Nenhum usuário encontrado nesta unidade.
                             </td>
                         </tr>
                     <?php else: ?>
@@ -418,7 +345,6 @@ $titulo = 'Listar Usuários - Gerenciamento de Ambientes';
             </table>
         </div>
 
-        <!-- PAGINAÇÃO -->
         <?php if ($totalPaginas > 1): ?>
         <div style="display: flex; justify-content: center; gap: 6px; padding: 16px 22px; border-top: 1px solid #f0f4fb; flex-wrap: wrap; background: #ffffff; border-radius: 0 0 16px 16px;">
             <?php if ($pagina > 1): ?>
@@ -445,11 +371,9 @@ $titulo = 'Listar Usuários - Gerenciamento de Ambientes';
             <?php endif; ?>
         </div>
         <?php endif; ?>
-
     </div>
 
     <?php include_once __DIR__ . '/../INCLUDES/footer.php'; ?>
 </main>
-
 </body>
 </html>

@@ -1,17 +1,17 @@
 <?php
 // ============================================================
-// ARQUIVO: USUARIOS(ADM)/editar_usuarios.php (MULTI-UNIDADES)
+// ARQUIVO: USUARIOS(ADM)/editar_usuarios.php (MULTI-TENANT)
 // FUNÇÃO: Editar usuário do sistema
 // ============================================================
 
-// ============================================================
-// 1. INICIAR SESSÃO E CARREGAR CONEXÃO
-// ============================================================
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
 require_once __DIR__ . '/../conexao_banco.php';
+
+// 1. MIDDLEWARE DE VERIFICAÇÃO DE UNIDADE
+require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
 
 // ============================================================
 // 2. VERIFICAR LOGIN E PERMISSÃO
@@ -35,19 +35,6 @@ $id_usuario_logado = getUsuarioId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
-// Se não tiver unidade definida, buscar a primeira
-if ($id_unidade_usuario == 0 || $id_unidade_usuario === null) {
-    try {
-        $stmt = $conn->prepare("SELECT id_unidade FROM unidades WHERE id_cliente = ? ORDER BY id_unidade LIMIT 1");
-        $stmt->execute([$id_cliente]);
-        $unidade = $stmt->fetch();
-        if ($unidade) {
-            $id_unidade_usuario = $unidade['id_unidade'];
-            $_SESSION['usuario_unidade'] = $id_unidade_usuario;
-        }
-    } catch (PDOException $e) {}
-}
-
 // ============================================================
 // 4. RECEBER ID DO USUÁRIO E BUSCAR DADOS
 // ============================================================
@@ -58,7 +45,6 @@ if ($id <= 0) {
 }
 
 try {
-    // Busca na tabela NOVA
     $sql = "SELECT * FROM usuarios_sistema WHERE id_usuario = :id AND id_cliente = :id_cliente";
     $stmt = $conn->prepare($sql);
     $stmt->execute([':id' => $id, ':id_cliente' => $id_cliente]);
@@ -69,7 +55,7 @@ try {
         redirect('listar_usuarios.php');
     }
 
-    // Buscar as unidades atuais desse usuário para pré-selecionar no formulário
+    // Buscar as unidades atuais desse usuário
     $stmtMinhasUnidades = $conn->prepare("SELECT id_unidade FROM usuarios_unidades WHERE id_usuario = :id_usuario");
     $stmtMinhasUnidades->execute([':id_usuario' => $id]);
     $unidades_do_usuario = $stmtMinhasUnidades->fetchAll(PDO::FETCH_COLUMN);
@@ -104,6 +90,15 @@ try {
     $unidades = [];
 }
 
+// Nome da unidade atual
+$nomeUnidadeAtual = 'Unidade não definida';
+foreach ($unidades as $u) {
+    if ($u['id_unidade'] == $id_unidade_usuario) {
+        $nomeUnidadeAtual = $u['nome_unidade'];
+        break;
+    }
+}
+
 // ============================================================
 // 6. PROCESSAR AÇÕES (POST)
 // ============================================================
@@ -113,9 +108,6 @@ $sucesso = '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $acao = $_POST['acao'] ?? '';
 
-    // ------------------------------------------------------------
-    // 6.1 AÇÃO: SALVAR EDIÇÃO
-    // ------------------------------------------------------------
     if ($acao === 'salvar') {
         $nome = trim($_POST['nome'] ?? '');
         $cargo = $_POST['cargo'] ?? '';
@@ -124,14 +116,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $telefone = trim($_POST['telefone'] ?? '');
         $telefone = preg_replace('/\D/', '', $telefone);
 
-        // Receber múltiplas unidades
+        // TRAVA MULTI-TENANT: Gerente só salva a própria unidade (ignora POST)
         if ($tipo_usuario === 'gerente') {
-            $unidades_selecionadas = [$id_unidade_usuario]; // Gerente só salva a própria
+            $unidades_selecionadas = [$id_unidade_usuario];
         } else {
             $unidades_selecionadas = $_POST['unidades'] ?? [];
         }
 
-        // Validações
         if (empty($nome) || empty($cargo) || empty($email) || empty($unidades_selecionadas)) {
             $erro = 'Preencha todos os campos obrigatórios (incluindo ao menos uma unidade).';
         } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
@@ -140,19 +131,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $erro = 'Telefone inválido. Use o formato (XX) XXXXX-XXXX';
         } else {
             try {
-                // Mapear o cargo do HTML para o banco
                 $tipo_mapping = [
-                    'admin_cliente' => 'admin_cliente',
-                    'coordenador' => 'gerente',
-                    'professor' => 'usuario',
-                    'auxiliar' => 'usuario',
-                    'gerente' => 'gerente',
-                    'secretaria' => 'secretaria',
-                    'portaria' => 'portaria'
+                    'admin_cliente' => 'admin_cliente', 'coordenador' => 'gerente', 'professor' => 'usuario',
+                    'auxiliar' => 'usuario', 'gerente' => 'gerente', 'secretaria' => 'secretaria', 'portaria' => 'portaria'
                 ];
                 $tipo_usuario_db = $tipo_mapping[$cargo] ?? 'usuario';
 
-                // Verificar se o e-mail já existe em OUTRO usuário
+                // Verificar e-mail duplicado
                 $check = $conn->prepare("SELECT COUNT(*) FROM usuarios_sistema WHERE email_usuario = :email AND id_cliente = :id_cliente AND id_usuario != :id");
                 $check->execute([':email' => $email, ':id_cliente' => $id_cliente, ':id' => $id]);
                 
@@ -161,48 +146,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 } else {
                     $conn->beginTransaction();
 
-                    // Atualiza a tabela usuarios_sistema (sem a coluna id_unidade)
                     $sqlUpdate = "UPDATE usuarios_sistema SET 
-                        nome_usuario = :nome,
-                        tipo_usuario = :tipo,
-                        status_usuario = :status,
-                        email_usuario = :email,
-                        telefone_usuario = :telefone
-                    WHERE id_usuario = :id AND id_cliente = :id_cliente";
+                        nome_usuario = :nome, tipo_usuario = :tipo, status_usuario = :status, 
+                        email_usuario = :email, telefone_usuario = :telefone
+                        WHERE id_usuario = :id AND id_cliente = :id_cliente";
                     
                     $stmtUpdate = $conn->prepare($sqlUpdate);
                     $stmtUpdate->execute([
-                        ':nome' => $nome,
-                        ':tipo' => $tipo_usuario_db,
-                        ':status' => $status_acesso,
-                        ':email' => $email,
-                        ':telefone' => $telefone,
-                        ':id' => $id,
-                        ':id_cliente' => $id_cliente
+                        ':nome' => $nome, ':tipo' => $tipo_usuario_db, ':status' => $status_acesso,
+                        ':email' => $email, ':telefone' => $telefone, ':id' => $id, ':id_cliente' => $id_cliente
                     ]);
 
-                    // Atualizar as unidades na tabela de ligação
-                    // 1. Apaga os vínculos antigos
+                    // Atualizar as unidades
                     $conn->prepare("DELETE FROM usuarios_unidades WHERE id_usuario = ?")->execute([$id]);
                     
-                    // 2. Insere os novos vínculos
                     $stmtVinculo = $conn->prepare("INSERT INTO usuarios_unidades (id_usuario, id_unidade) VALUES (:id_usuario, :id_unidade)");
                     foreach ($unidades_selecionadas as $id_unidade_sel) {
                         $stmtVinculo->execute([':id_usuario' => $id, ':id_unidade' => $id_unidade_sel]);
                     }
 
-                    // Registrar no histórico
                     registrarHistorico($conn, $id_usuario_logado, 'usuarios_sistema', $id, 'UPDATE', null, [
-                        'usuario' => $nome,
-                        'email' => $email,
-                        'tipo' => $tipo_usuario_db,
-                        'unidades' => $unidades_selecionadas
+                        'usuario' => $nome, 'email' => $email, 'tipo' => $tipo_usuario_db, 'unidades' => $unidades_selecionadas
                     ]);
 
                     $conn->commit();
                     $sucesso = 'Dados do usuário atualizados com sucesso!';
 
-                    // Recarregar os dados atualizados
+                    // Recarregar dados
                     $stmtReload = $conn->prepare("SELECT * FROM usuarios_sistema WHERE id_usuario = :id");
                     $stmtReload->execute([':id' => $id]);
                     $usuario = $stmtReload->fetch(PDO::FETCH_ASSOC);
@@ -217,18 +187,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    // ------------------------------------------------------------
-    // 6.2 AÇÕES RÁPIDAS (APROVAR, BLOQUEAR, DESBLOQUEAR)
-    // ------------------------------------------------------------
     if (in_array($acao, ['aprovar', 'bloquear', 'desbloquear'])) {
         $novo_status = '';
-        if ($acao === 'aprovar' && $usuario['status_usuario'] === 'inativo') {
-            $novo_status = 'ativo';
-        } elseif ($acao === 'bloquear' && $usuario['status_usuario'] === 'ativo') {
-            $novo_status = 'bloqueado';
-        } elseif ($acao === 'desbloquear' && $usuario['status_usuario'] === 'bloqueado') {
-            $novo_status = 'ativo';
-        }
+        if ($acao === 'aprovar' && $usuario['status_usuario'] === 'inativo') $novo_status = 'ativo';
+        elseif ($acao === 'bloquear' && $usuario['status_usuario'] === 'ativo') $novo_status = 'bloqueado';
+        elseif ($acao === 'desbloquear' && $usuario['status_usuario'] === 'bloqueado') $novo_status = 'ativo';
 
         if ($novo_status) {
             $stmtUpdate = $conn->prepare("UPDATE usuarios_sistema SET status_usuario = :status WHERE id_usuario = :id AND id_cliente = :id_cliente");
@@ -244,17 +207,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// ============================================================
-// 7. TÍTULO DA PÁGINA
-// ============================================================
 $titulo = 'Editar Usuário - Gerenciamento de Ambientes';
 
 $message = getMessage();
-if ($message && $message['tipo'] === 'error') {
-    $erro = $message['mensagem'];
-} elseif ($message && $message['tipo'] === 'success') {
-    $sucesso = $message['mensagem'];
-}
+if ($message && $message['tipo'] === 'error') { $erro = $message['mensagem']; }
+elseif ($message && $message['tipo'] === 'success') { $sucesso = $message['mensagem']; }
 ?>
 <?php include_once __DIR__ . '/../INCLUDES/head.php'; ?>
 <?php include_once __DIR__ . '/../INCLUDES/sidebar.php'; ?>
@@ -310,7 +267,6 @@ if ($message && $message['tipo'] === 'error') {
             </div>
         </div>
 
-        <!-- BOTÕES DE AÇÃO RÁPIDA -->
         <div style="display: flex; flex-wrap: wrap; gap: 8px; border-top: 1px solid #edf2f9; padding-top: 16px; margin-top: 16px;">
             <?php if ($usuario['status_usuario'] === 'inativo'): ?>
                 <form method="POST" style="display: inline;" onsubmit="return confirm('Deseja realmente aprovar este usuário?')">
@@ -334,18 +290,13 @@ if ($message && $message['tipo'] === 'error') {
             <?php endif; ?>
 
             <?php if ($tipo_usuario === 'admin_cliente' && $usuario['tipo_usuario'] !== 'admin_cliente' && $usuario['id_usuario'] != $id_usuario_logado): ?>
-                <a href="excluir_usuario.php?id=<?php echo $usuario['id_usuario']; ?>" 
-                   class="btn btn-danger"
-                   onclick="return confirm('ATENÇÃO: Esta ação é irreversível!\nDeseja realmente excluir o usuário <?php echo htmlspecialchars($usuario['nome_usuario']); ?>?')">
+                <a href="excluir_usuario.php?id=<?php echo $usuario['id_usuario']; ?>" class="btn btn-danger" onclick="return confirm('ATENÇÃO: Esta ação é irreversível!\nDeseja realmente excluir o usuário <?php echo htmlspecialchars($usuario['nome_usuario']); ?>?')">
                     <i class="fas fa-trash"></i> Excluir Usuário
                 </a>
             <?php endif; ?>
 
             <?php if ($tipo_usuario === 'admin_cliente' && $usuario['id_usuario'] != $id_usuario_logado): ?>
-                <a href="resetar_senha_do_usuario.php?id=<?php echo $usuario['id_usuario']; ?>" 
-                   class="btn" 
-                   style="background: #e67e22; color: #fff; border-color: #d35400;"
-                   onclick="return confirm('Isso irá gerar uma nova senha provisória.\nDeseja continuar?')">
+                <a href="resetar_senha_do_usuario.php?id=<?php echo $usuario['id_usuario']; ?>" class="btn" style="background: #e67e22; color: #fff; border-color: #d35400;" onclick="return confirm('Isso irá gerar uma nova senha provisória.\nDeseja continuar?')">
                     <i class="fas fa-key"></i> Redefinir Senha
                 </a>
             <?php endif; ?>
@@ -398,7 +349,6 @@ if ($message && $message['tipo'] === 'error') {
                 <div class="form-group" style="width: 100%;">
                     <label for="unidade">Unidade(s) *</label>
                     <?php if ($tipo_usuario === 'admin_cliente'): ?>
-                        <!-- Select multiple para Admin -->
                         <select name="unidades[]" id="unidade" multiple required style="height: 120px; padding: 8px;">
                             <option disabled style="color: #7a8aa0;">Segure a tecla Ctrl (Windows) ou Command (Mac) para selecionar várias</option>
                             <?php foreach ($unidades as $u): ?>
@@ -409,20 +359,11 @@ if ($message && $message['tipo'] === 'error') {
                             <?php endforeach; ?>
                         </select>
                     <?php else: ?>
-                        <!-- Gerente só vê a própria unidade -->
-                        <?php 
-                            $nome_unidade_gerente = 'Unidade não definida';
-                            foreach ($unidades as $u) {
-                                if ($u['id_unidade'] == $id_unidade_usuario) {
-                                    $nome_unidade_gerente = $u['nome_unidade'];
-                                    break;
-                                }
-                            }
-                        ?>
+                        <!-- TRAVA MULTI-TENANT PARA GERENTE: Unidade bloqueada -->
                         <input type="hidden" name="unidades[]" value="<?php echo $id_unidade_usuario; ?>">
-                        <input type="text" value="<?php echo htmlspecialchars($nome_unidade_gerente); ?>" disabled
+                        <input type="text" value="<?php echo htmlspecialchars($nomeUnidadeAtual); ?>" disabled
                                style="background: #f0f4fb; color: #5a6a7e; padding: 8px 12px; border: 1px solid #e2e9f3; border-radius: 6px; width: 100%;">
-                        <small style="color: #7a8aa0;"><i class="fas fa-info-circle"></i> Unidade definida automaticamente.</small>
+                        <small style="color: #7a8aa0; font-size: 12px; display: block; margin-top: 4px;"><i class="fas fa-lock"></i> A unidade está travada de acordo com a seleção atual no menu.</small>
                     <?php endif; ?>
                 </div>
                 <div class="form-group" style="width: 100%;">

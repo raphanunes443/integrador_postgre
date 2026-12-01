@@ -252,11 +252,17 @@ $titulo = 'Cadastrar Sala - Gerenciador de Salas';
     <main class="main">
         <header class="page-header">
             <div>
-                <h1 class="page-title"><i class="fas fa-plus-circle"></i> Cadastrar Sala</h1>
-                <p class="page-subtitle">Preencha os dados para cadastrar uma nova sala</p>
-            </div>
-            <div style="font-size: 13px; color: #7a8aa0;">
-                <i class="fas fa-building"></i> <?php echo htmlspecialchars($_SESSION['nome_cliente'] ?? ''); ?>
+                <h1 class="page-title">
+                    <i class="fas fa-plus-circle"></i>
+                    Cadastrar Sala
+                </h1>
+
+                <p class="page-subtitle">
+                    Preencha os dados para cadastrar uma nova sala
+                    <?php if (!empty($nomeUnidadeAtual)): ?>
+                        • <strong><?php echo htmlspecialchars($nomeUnidadeAtual, ENT_QUOTES, 'UTF-8'); ?></strong>
+                    <?php endif; ?>
+                </p>
             </div>
         </header>
 

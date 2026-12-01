@@ -727,6 +727,28 @@ $turnosLabels = [
 
 $titulo = 'Editar Sala - Gerenciador de Salas';
 
+// Nome da unidade selecionada para exibição no cabeçalho,
+// seguindo o mesmo padrão utilizado em listar_salas.php.
+$nomeUnidade = '';
+if (!empty($id_unidade_usuario)) {
+    try {
+        $stmtUnidade = $conn->prepare(
+            "SELECT nome_unidade
+             FROM unidades
+             WHERE id_unidade = :id
+               AND id_cliente = :id_cliente"
+        );
+        $stmtUnidade->execute([
+            ':id' => $id_unidade_usuario,
+            ':id_cliente' => $id_cliente
+        ]);
+        $nomeUnidade = $stmtUnidade->fetchColumn() ?: '';
+    } catch (PDOException $e) {
+        error_log('Erro ao buscar nome da unidade para o cabeçalho: ' . $e->getMessage());
+    }
+}
+
+// Mantém o nome da unidade da sala para os demais pontos da página.
 $nomeUnidadeAtual = '';
 foreach ($unidades as $uni) {
     if ($uni['id_unidade'] == $sala['id_unidade']) {
@@ -960,14 +982,12 @@ if ($message && $message['tipo'] === 'error') {
             color: #0e1a2b;
             margin-bottom: 6px;
         }
+
         .page-title i {
             color: #1a73e8;
             margin-right: 10px;
         }
-        .page-title strong {
-            color: #007bff;
-            font-size: 1.4em;
-        }
+
         .page-subtitle {
             font-size: 14px;
             color: #7a8aa0;
@@ -1357,11 +1377,15 @@ if ($message && $message['tipo'] === 'error') {
         <header class="page-header">
             <div>
                 <h1 class="page-title">
-                    <i class="fas fa-edit"></i> 
-                    Editar Sala - 
-                    <strong><?php echo htmlspecialchars($sala['numero_sala']); ?></strong>
+                    <i class="fas fa-door-open"></i> Editar Sala
                 </h1>
-                <p class="page-subtitle">Altere os dados da sala ou registre manutenções</p>
+                <p class="page-subtitle">
+                    Sala <?php echo htmlspecialchars($sala['numero_sala']); ?>
+                    • Altere os dados da sala ou registre manutenções
+                    <?php if (!empty($nomeUnidade)): ?>
+                        • <strong><?php echo htmlspecialchars($nomeUnidade); ?></strong>
+                    <?php endif; ?>
+                </p>
             </div>
             <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                 <a href="listar_salas.php" class="btn btn-outline">

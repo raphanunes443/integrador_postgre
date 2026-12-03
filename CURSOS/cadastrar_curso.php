@@ -5,13 +5,8 @@
 // ============================================================
 
 require_once __DIR__ . '/../conexao_banco.php';
-
-// 1. MIDDLEWARE DE VERIFICAÇÃO DE UNIDADE
 require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
 
-// ============================================================
-// VERIFICAR PERMISSÃO (NOVO SISTEMA)
-// ============================================================
 if (!isLoggedIn()) {
     setMessage('error', 'Você precisa estar logado para acessar esta página.');
     redirect('../AUTENTIFICACAO_ACESSO/realizar_login.php');
@@ -24,14 +19,14 @@ if (!in_array($_SESSION['tipo_usuario'] ?? '', $tipos_permitidos)) {
 }
 
 // ============================================================
-// VARIÁVEIS DO SISTEMA (NOVO)
+// VARIÁVEIS DO SISTEMA
 // ============================================================
 $id_cliente = getClienteId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
 // ============================================================
-// BUSCAR NOME DA UNIDADE ATUAL (PARA EXIBIR NO CAMPO TRAVADO)
+// BUSCAR NOME DA UNIDADE ATUAL (PARA EXIBIR NO SUBTÍTULO)
 // ============================================================
 try {
     $sql_nome = "SELECT nome_unidade FROM unidades WHERE id_unidade = :id_unidade AND id_cliente = :id_cliente";
@@ -40,39 +35,24 @@ try {
         ':id_unidade' => $id_unidade_usuario,
         ':id_cliente' => $id_cliente
     ]);
-    $nomeUnidadeAtual = $stmt_nome->fetchColumn() ?: 'Unidade não definida';
+    $nomeUnidade = $stmt_nome->fetchColumn() ?: 'Unidade não definida';
 } catch (PDOException $e) {
-    $nomeUnidadeAtual = 'Unidade não definida';
+    $nomeUnidade = 'Unidade não definida';
 }
 
 // ============================================================
-// BUSCAR DADOS PARA SELECTS (FILTRADOS POR CLIENTE)
+// BUSCAR DADOS PARA SELECTS
 // ============================================================
 try {
-    // Professores
-    $sql_docentes = "SELECT id_funcionario, nome_funcionario 
-                     FROM funcionarios 
-                     WHERE cargo_funcionario = 'professor' 
-                     AND id_cliente = :id_cliente
-                     ORDER BY nome_funcionario ASC";
-    $stmt_docentes = $conn->prepare($sql_docentes);
+    $stmt_docentes = $conn->prepare("SELECT id_funcionario, nome_funcionario FROM funcionarios WHERE cargo_funcionario = 'professor' AND id_cliente = :id_cliente ORDER BY nome_funcionario ASC");
     $stmt_docentes->execute([':id_cliente' => $id_cliente]);
     $docentes = $stmt_docentes->fetchAll();
 
-    // Tipos de Sala
-    $sql_tipos = "SELECT DISTINCT tipo_sala_preferencial FROM cursos 
-                  WHERE id_cliente = :id_cliente
-                  AND tipo_sala_preferencial IS NOT NULL 
-                  AND tipo_sala_preferencial != '' 
-                  ORDER BY tipo_sala_preferencial ASC";
-    $stmt_tipos = $conn->prepare($sql_tipos);
+    $stmt_tipos = $conn->prepare("SELECT DISTINCT tipo_sala_preferencial FROM cursos WHERE id_cliente = :id_cliente AND tipo_sala_preferencial IS NOT NULL AND tipo_sala_preferencial != '' ORDER BY tipo_sala_preferencial ASC");
     $stmt_tipos->execute([':id_cliente' => $id_cliente]);
     $tipos_cursos = $stmt_tipos->fetchAll(PDO::FETCH_COLUMN);
 
-    $sql_tipos_salas = "SELECT DISTINCT tipo_sala FROM salas 
-                        WHERE id_cliente = :id_cliente
-                        ORDER BY tipo_sala ASC";
-    $stmt_tipos_salas = $conn->prepare($sql_tipos_salas);
+    $stmt_tipos_salas = $conn->prepare("SELECT DISTINCT tipo_sala FROM salas WHERE id_cliente = :id_cliente ORDER BY tipo_sala ASC");
     $stmt_tipos_salas->execute([':id_cliente' => $id_cliente]);
     $tipos_salas = $stmt_tipos_salas->fetchAll(PDO::FETCH_COLUMN);
 
@@ -85,19 +65,12 @@ try {
     $docentes = [];
 }
 
-// ============================================================
-// MENSAGENS
-// ============================================================
 $message = getMessage();
 $erro = '';
 $sucesso = '';
-
 if ($message) {
-    if ($message['tipo'] === 'error') {
-        $erro = $message['mensagem'];
-    } elseif ($message['tipo'] === 'success') {
-        $sucesso = $message['mensagem'];
-    }
+    if ($message['tipo'] === 'error') { $erro = $message['mensagem']; }
+    elseif ($message['tipo'] === 'success') { $sucesso = $message['mensagem']; }
 }
 
 $titulo = 'Cadastrar Curso - Gerenciador de Salas';
@@ -110,7 +83,7 @@ $titulo = 'Cadastrar Curso - Gerenciador de Salas';
 <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
 
 <style>
-    /* [MANTENHA TODO O SEU CSS AQUI - NÃO PRECISA MUDAR] */
+    /* [MANTIDO O MESMO CSS DO SEU ARQUIVO ORIGINAL] */
     .select2-container--default .select2-selection--single { border: 1px solid #e2e9f3; border-radius: 8px; height: 42px; padding: 4px 8px; background: #fafcff; }
     .select2-container--default .select2-selection--single .select2-selection__rendered { line-height: 32px; color: #1a2639; }
     .select2-container--default .select2-selection--single .select2-selection__arrow { height: 40px; }
@@ -163,7 +136,12 @@ $titulo = 'Cadastrar Curso - Gerenciador de Salas';
     <header class="page-header">
         <div>
             <h1 class="page-title"><i class="fas fa-graduation-cap"></i> Cadastrar Curso</h1>
-            <p class="page-subtitle">Preencha os dados para cadastrar um novo curso</p>
+            <p class="page-subtitle">
+                Preencha os dados para cadastrar um novo curso
+                <?php if (!empty($nomeUnidade)): ?>
+                    • <strong><?php echo htmlspecialchars($nomeUnidade); ?></strong>
+                <?php endif; ?>
+            </p>
         </div>
         <div style="font-size: 13px; color: #7a8aa0;">
             <i class="fas fa-building"></i> <?php echo htmlspecialchars($_SESSION['nome_cliente'] ?? ''); ?>
@@ -193,12 +171,11 @@ $titulo = 'Cadastrar Curso - Gerenciador de Salas';
                 <input type="text" name="nome_curso" id="nome_curso" placeholder="Ex: Excel Avançado" required>
             </div>
 
-            <!-- UNIDADE TRAVADA -->
             <div class="form-group">
                 <label for="id_unidade"><i class="fas fa-building"></i> Unidade *</label>
                 <div class="unidade-bloqueada">
                     <i class="fas fa-building"></i>
-                    <?php echo htmlspecialchars($nomeUnidadeAtual); ?>
+                    <?php echo htmlspecialchars($nomeUnidade); ?>
                 </div>
                 <input type="hidden" name="id_unidade" value="<?php echo $id_unidade_usuario; ?>">
                 <small style="color: #7a8aa0; font-size: 12px;">

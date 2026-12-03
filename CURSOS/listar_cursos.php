@@ -31,9 +31,6 @@ $id_cliente = getClienteId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
-// ============================================================
-// PERMISSÕES DE AÇÃO (NOVO SISTEMA)
-// ============================================================
 $pode_editar = in_array($tipo_usuario, ['admin_cliente', 'gerente']);
 $pode_cadastrar = in_array($tipo_usuario, ['admin_cliente', 'gerente']);
 $pode_ver_progresso = in_array($tipo_usuario, ['admin_cliente', 'gerente']);
@@ -52,7 +49,7 @@ $limite = 5;
 $offset = ($pagina - 1) * $limite;
 
 // ============================================================
-// BUSCAR O NOME DA UNIDADE ATUAL (PARA EXIBIR NA TELA)
+// BUSCAR O NOME DA UNIDADE ATUAL (PARA EXIBIR NO SUBTÍTULO)
 // ============================================================
 try {
     $sql_unidade = "SELECT nome_unidade FROM unidades WHERE id_unidade = :id AND id_cliente = :id_cliente";
@@ -61,9 +58,9 @@ try {
         ':id' => $id_unidade_usuario,
         ':id_cliente' => $id_cliente
     ]);
-    $unidade_nome = $stmt_unidade->fetchColumn() ?: 'Unidade não definida';
+    $nomeUnidade = $stmt_unidade->fetchColumn() ?: 'Unidade não definida';
 } catch (PDOException $e) {
-    $unidade_nome = 'Unidade não definida';
+    $nomeUnidade = 'Unidade não definida';
 }
 
 // ============================================================
@@ -74,10 +71,9 @@ $total_registros = 0;
 $total_paginas = 0;
 
 // ============================================================
-// CONSULTAR CURSOS COM FILTROS (COM CONTAGEM E PAGINAÇÃO)
+// CONSULTAR CURSOS COM FILTROS
 // ============================================================
 try {
-    // TRAVA MULTI-TENANT: Filtra por cliente E pela unidade da sessão
     $where = "WHERE c.id_cliente = :id_cliente AND c.id_unidade = :id_unidade";
     $params = [
         ':id_cliente' => $id_cliente,
@@ -88,44 +84,33 @@ try {
         $where .= " AND (c.nome_curso ILIKE :busca OR c.numero_curso ILIKE :busca)";
         $params[':busca'] = '%' . $busca . '%';
     }
-    
     if (!empty($turno)) {
         $where .= " AND c.turno_curso = :turno";
         $params[':turno'] = $turno;
     }
-    
     if (!empty($data_inicio)) {
         $where .= " AND c.data_inicio_curso >= :data_inicio";
         $params[':data_inicio'] = $data_inicio;
     }
-    
     if (!empty($data_fim)) {
         $where .= " AND c.data_fim_curso_calculada <= :data_fim";
         $params[':data_fim'] = $data_fim;
     }
-    
     if (!empty($tipo_curso)) {
         $where .= " AND c.tipo_curso = :tipo_curso";
         $params[':tipo_curso'] = $tipo_curso;
     }
-    
     if (!empty($status_curso)) {
         $where .= " AND c.status_curso = :status_curso";
         $params[':status_curso'] = $status_curso;
     }
     
-    // Contagem
-    $sql_count = "SELECT COUNT(*) as total 
-                  FROM cursos c
-                  LEFT JOIN unidades u ON c.id_unidade = u.id_unidade AND u.id_cliente = c.id_cliente
-                  LEFT JOIN funcionarios f ON c.id_docente = f.id_funcionario AND f.id_cliente = c.id_cliente
-                  $where";
+    $sql_count = "SELECT COUNT(*) as total FROM cursos c $where";
     $stmt_count = $conn->prepare($sql_count);
     $stmt_count->execute($params);
     $total_registros = (int)$stmt_count->fetchColumn();
     $total_paginas = ceil($total_registros / $limite);
     
-    // Consulta Principal
     $sql = "SELECT 
                 c.*, 
                 u.nome_unidade, 
@@ -152,11 +137,7 @@ try {
     $stmt = $conn->prepare($sql);
     $stmt->bindValue(':limite', $limite, PDO::PARAM_INT);
     $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
-    
-    foreach ($params as $key => $value) {
-        $stmt->bindValue($key, $value);
-    }
-    
+    foreach ($params as $key => $value) { $stmt->bindValue($key, $value); }
     $stmt->execute();
     $cursos = $stmt->fetchAll();
     
@@ -167,27 +148,19 @@ try {
     setMessage('error', 'Erro ao carregar cursos: ' . $e->getMessage());
 }
 
-// Mensagens da sessão
 $message = getMessage();
 $erro = '';
 $sucesso = '';
-
 if ($message) {
-    if ($message['tipo'] === 'error') {
-        $erro = $message['mensagem'];
-    } elseif ($message['tipo'] === 'success') {
-        $sucesso = $message['mensagem'];
-    }
+    if ($message['tipo'] === 'error') { $erro = $message['mensagem']; }
+    elseif ($message['tipo'] === 'success') { $sucesso = $message['mensagem']; }
 }
 
 $titulo = 'Listar Cursos - Gerenciador de Salas';
 
-// Função para manter filtros
 function montar_url_com_filtros($pagina = null) {
     $params = $_GET;
-    if ($pagina !== null) {
-        $params['pagina'] = $pagina;
-    }
+    if ($pagina !== null) { $params['pagina'] = $pagina; }
     return '?' . http_build_query($params);
 }
 ?>
@@ -202,7 +175,7 @@ function montar_url_com_filtros($pagina = null) {
     <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600;14..32,700&display=swap" rel="stylesheet"/>
     
     <style>
-        /* MANTIDO O MESMO CSS DO SEU ARQUIVO ORIGINAL */
+        /* MANTIDO O MESMO CSS */
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Inter', sans-serif; background: #f0f4fb; display: flex; height: 100vh; overflow: hidden; }
         .main { flex: 1; padding: 28px 36px 20px; overflow-y: auto; background: #f0f4fb; display: flex; flex-direction: column; min-height: 0; }
@@ -299,7 +272,12 @@ function montar_url_com_filtros($pagina = null) {
         <header class="page-header">
             <div>
                 <h1 class="page-title"><i class="fas fa-graduation-cap"></i> Cursos</h1>
-                <p class="page-subtitle">Visualize os cursos cadastrados no sistema</p>
+                <p class="page-subtitle">
+                    Visualize os cursos cadastrados no sistema
+                    <?php if (!empty($nomeUnidade)): ?>
+                        • <strong><?php echo htmlspecialchars($nomeUnidade); ?></strong>
+                    <?php endif; ?>
+                </p>
             </div>
             <div class="header-actions">
                 <?php if ($pode_cadastrar): ?>
@@ -322,15 +300,7 @@ function montar_url_com_filtros($pagina = null) {
                 <h3><i class="fas fa-list"></i> Lista de Cursos</h3>
                 <div class="filters">
                     <form method="GET" action="" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%;">
-                        
-                        <!-- Unidade Fixa no Filtro -->
-                        <div style="display: flex; flex-direction: column; gap: 2px;">
-                            <label style="font-size: 11px; color: #5a6a7e; font-weight: 600;">Unidade</label>
-                            <span style="padding: 6px 12px; background: #e3f2fd; border: 1px solid #b3d4f5; border-radius: 6px; font-size: 13px; color: #0d47a1; font-weight: 600;">
-                                <i class="fas fa-building"></i> <?php echo htmlspecialchars($unidade_nome); ?>
-                            </span>
-                        </div>
-                        
+                        <!-- Buscar -->
                         <div style="display: flex; flex-direction: column; gap: 2px;">
                             <label style="font-size: 11px; color: #5a6a7e; font-weight: 600;">Buscar</label>
                             <input type="text" name="busca" placeholder="Nome ou número..." value="<?php echo htmlspecialchars($busca); ?>" style="padding: 6px 12px; border: 1px solid #e2e9f3; border-radius: 6px; font-size: 13px; min-width: 160px;">
@@ -427,13 +397,7 @@ function montar_url_com_filtros($pagina = null) {
                             <?php foreach ($cursos as $curso): 
                                 $totalAulasCurso = (int)($curso['total_aulas_curso'] ?? 0);
                                 $aulasRealizadas = (int)($curso['aulas_realizadas_total'] ?? 0);
-                                
-                                if ($totalAulasCurso > 0) {
-                                    $percentual = round(($aulasRealizadas / $totalAulasCurso) * 100, 2);
-                                } else {
-                                    $percentual = 0;
-                                }
-                                
+                                $percentual = $totalAulasCurso > 0 ? round(($aulasRealizadas / $totalAulasCurso) * 100, 2) : 0;
                                 $cor = $percentual >= 80 ? '#34a853' : ($percentual >= 40 ? '#f9ab00' : '#dc3545');
                             ?>
                                 <tr>
@@ -477,12 +441,8 @@ function montar_url_com_filtros($pagina = null) {
                                             }
                                         ?>
                                     </td>
-                                    <td>
-                                        <?php echo !empty($curso['data_inicio_curso']) ? date('d/m/Y', strtotime($curso['data_inicio_curso'])) : '<span style="color: #999;">-</span>'; ?>
-                                    </td>
-                                    <td>
-                                        <?php echo !empty($curso['data_fim_curso_calculada']) ? date('d/m/Y', strtotime($curso['data_fim_curso_calculada'])) : '<span style="color: #999;">-</span>'; ?>
-                                    </td>
+                                    <td><?php echo !empty($curso['data_inicio_curso']) ? date('d/m/Y', strtotime($curso['data_inicio_curso'])) : '<span style="color: #999;">-</span>'; ?></td>
+                                    <td><?php echo !empty($curso['data_fim_curso_calculada']) ? date('d/m/Y', strtotime($curso['data_fim_curso_calculada'])) : '<span style="color: #999;">-</span>'; ?></td>
                                     <td>
                                         <div style="display: flex; align-items: center; gap: 8px;">
                                             <span style="font-weight: 600; font-size: 14px; min-width: 45px;"><?php echo number_format($percentual, 1); ?>%</span>
@@ -507,7 +467,6 @@ function montar_url_com_filtros($pagina = null) {
                                         <?php
                                         $status = $curso['status_curso'] ?? 'ativo';
                                         $status_texto = 'Desconhecido'; $status_bg = '#f0f4fb'; $status_color = '#7a8aa0'; $text_color = '#7a8aa0';
-                                        
                                         if ($status === 'ativo') { $status_texto = 'Ativo'; $status_bg = '#e6f7e9'; $status_color = '#34a853'; $text_color = '#1e8546'; }
                                         elseif ($status === 'inativo') { $status_texto = 'Inativo'; $status_bg = '#ffe9e9'; $status_color = '#b33a3a'; $text_color = '#b33a3a'; }
                                         elseif ($status === 'concluido') { $status_texto = 'Concluído'; $status_bg = '#e8f0fe'; $status_color = '#1a73e8'; $text_color = '#1a73e8'; }

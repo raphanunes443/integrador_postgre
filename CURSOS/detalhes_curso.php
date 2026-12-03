@@ -11,8 +11,6 @@ if (session_status() === PHP_SESSION_NONE) {
 // VERIFICAR LOGIN E CONEXÃO
 // ============================================================
 require_once __DIR__ . '/../conexao_banco.php';
-
-// 1. MIDDLEWARE DE VERIFICAÇÃO DE UNIDADE
 require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
 
 if (!isLoggedIn()) {
@@ -20,9 +18,6 @@ if (!isLoggedIn()) {
     redirect('../AUTENTIFICACAO_ACESSO/realizar_login.php');
 }
 
-// ============================================================
-// PERMISSÕES - TODOS OS TIPOS DE USUÁRIO PODEM VISUALIZAR
-// ============================================================
 $tipos_permitidos = ['admin_cliente', 'gerente', 'usuario', 'visualizador'];
 if (!in_array($_SESSION['tipo_usuario'] ?? '', $tipos_permitidos)) {
     setMessage('error', 'Acesso negado.');
@@ -30,12 +25,23 @@ if (!in_array($_SESSION['tipo_usuario'] ?? '', $tipos_permitidos)) {
 }
 
 // ============================================================
-// VARIÁVEIS DO SISTEMA (NOVO)
+// VARIÁVEIS DO SISTEMA
 // ============================================================
 $id_cliente = getClienteId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 $pode_editar = in_array($tipo_usuario, ['admin_cliente', 'gerente']);
+
+// ============================================================
+// BUSCAR O NOME DA UNIDADE ATUAL (PARA EXIBIR NO SUBTÍTULO)
+// ============================================================
+try {
+    $stmtNomeUni = $conn->prepare("SELECT nome_unidade FROM unidades WHERE id_unidade = :id AND id_cliente = :id_cliente");
+    $stmtNomeUni->execute([':id' => $id_unidade_usuario, ':id_cliente' => $id_cliente]);
+    $nomeUnidade = $stmtNomeUni->fetchColumn() ?: 'Unidade não definida';
+} catch (PDOException $e) {
+    $nomeUnidade = 'Unidade não definida';
+}
 
 // ============================================================
 // RECEBER ID DO CURSO
@@ -58,10 +64,7 @@ function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
                 AND id_cliente = :id_cliente
                 AND ativo = 1";
         
-        $params = [
-            ':id_unidade' => $id_unidade,
-            ':id_cliente' => $id_cliente
-        ];
+        $params = [':id_unidade' => $id_unidade, ':id_cliente' => $id_cliente];
         
         if ($id_curso) {
             $sql .= " AND (id_cursos IS NULL OR CAST(:id_curso AS TEXT) = ANY(string_to_array(id_cursos, ',')))";
@@ -69,9 +72,7 @@ function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
         }
         
         $stmt = $conn->prepare($sql);
-        foreach ($params as $key => $value) {
-            $stmt->bindValue($key, $value);
-        }
+        foreach ($params as $key => $value) { $stmt->bindValue($key, $value); }
         $stmt->execute();
         $recessos = $stmt->fetchAll(PDO::FETCH_ASSOC);
         
@@ -83,18 +84,12 @@ function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
             
             while ($dataInicio < $dataFim) {
                 $dataStr = $dataInicio->format('Y-m-d');
-                $diasRecesso[$dataStr] = [
-                    'nome' => $recesso['nome_recesso'],
-                    'tipo' => $recesso['tipo']
-                ];
+                $diasRecesso[$dataStr] = ['nome' => $recesso['nome_recesso'], 'tipo' => $recesso['tipo']];
                 $dataInicio->modify('+1 day');
             }
         }
-        
         return $diasRecesso;
-    } catch (PDOException $e) {
-        return [];
-    }
+    } catch (PDOException $e) { return []; }
 }
 
 // ============================================================
@@ -120,7 +115,7 @@ try {
             LEFT JOIN funcionarios f ON c.id_docente = f.id_funcionario AND f.id_cliente = c.id_cliente
             WHERE c.id_curso = :id_curso
             AND c.id_cliente = :id_cliente
-            AND c.id_unidade = :id_unidade"; // TRAVA MULTI-TENANT
+            AND c.id_unidade = :id_unidade";
     
     $stmt = $conn->prepare($sql);
     $stmt->execute([
@@ -135,7 +130,6 @@ try {
         redirect('listar_cursos.php');
     }
 
-    // Buscar dias de recesso do curso
     $diasRecesso = buscarDiasRecesso($conn, $curso['id_unidade'], $id_cliente, $id_curso);
 
 } catch (PDOException $e) {
@@ -144,29 +138,16 @@ try {
 }
 
 // ============================================================
-// BUSCAR AULAS DO CURSO (FILTRADAS POR CLIENTE)
+// BUSCAR AULAS DO CURSO
 // ============================================================
 try {
     $sqlAulas = "SELECT 
-                    cron.id_aula,
-                    cron.data_aula,
-                    cron.horario_inicio,
-                    cron.horario_fim,
-                    cron.turno,
-                    cron.status_aula,
-                    cron.observacao,
-                    cron.id_sala,
-                    cron.id_professor,
-                    s.numero_sala,
-                    s.tipo_sala,
-                    s.capacidade_sala,
-                    s.descricao_sala,
-                    f.nome_funcionario AS nome_professor,
-                    f.email_funcionario AS email_professor,
-                    (SELECT COUNT(*) 
-                     FROM cronograma c2 
-                     WHERE c2.id_curso = cron.id_curso 
-                     AND c2.id_cliente = cron.id_cliente
+                    cron.id_aula, cron.data_aula, cron.horario_inicio, cron.horario_fim, cron.turno,
+                    cron.status_aula, cron.observacao, cron.id_sala, cron.id_professor,
+                    s.numero_sala, s.tipo_sala, s.capacidade_sala, s.descricao_sala,
+                    f.nome_funcionario AS nome_professor, f.email_funcionario AS email_professor,
+                    (SELECT COUNT(*) FROM cronograma c2 
+                     WHERE c2.id_curso = cron.id_curso AND c2.id_cliente = cron.id_cliente
                      AND c2.status_aula != 'cancelada' 
                      AND (c2.data_aula < cron.data_aula OR (c2.data_aula = cron.data_aula AND c2.id_aula <= cron.id_aula))) AS numero_aula_ordem
                 FROM cronograma cron
@@ -177,15 +158,10 @@ try {
                 ORDER BY cron.data_aula ASC, cron.horario_inicio ASC";
     
     $stmtAulas = $conn->prepare($sqlAulas);
-    $stmtAulas->execute([
-        ':id_curso' => $id_curso,
-        ':id_cliente' => $id_cliente
-    ]);
+    $stmtAulas->execute([':id_curso' => $id_curso, ':id_cliente' => $id_cliente]);
     $aulas = $stmtAulas->fetchAll(PDO::FETCH_ASSOC);
 
-} catch (PDOException $e) {
-    $aulas = [];
-}
+} catch (PDOException $e) { $aulas = []; }
 
 // ============================================================
 // CALCULAR PROGRESSO
@@ -197,69 +173,33 @@ $percentualConclusao = $totalAulas > 0 ? round(($aulasRealizadas / $totalAulas) 
 // ============================================================
 // FUNÇÕES AUXILIARES
 // ============================================================
-function formatarData($data) {
-    if (empty($data)) return '-';
-    return date('d/m/Y', strtotime($data));
-}
-
-function formatarHora($hora) {
-    if (empty($hora)) return '-';
-    return substr($hora, 0, 5);
-}
-
+function formatarData($data) { return empty($data) ? '-' : date('d/m/Y', strtotime($data)); }
+function formatarHora($hora) { return empty($hora) ? '-' : substr($hora, 0, 5); }
 function getDiaSemana($data) {
-    $dias = [
-        'Monday' => 'Segunda-feira', 'Tuesday' => 'Terça-feira', 'Wednesday' => 'Quarta-feira',
-        'Thursday' => 'Quinta-feira', 'Friday' => 'Sexta-feira', 'Saturday' => 'Sábado', 'Sunday' => 'Domingo'
-    ];
-    $nome = date('l', strtotime($data));
-    return $dias[$nome] ?? $nome;
+    $dias = ['Monday' => 'Segunda-feira', 'Tuesday' => 'Terça-feira', 'Wednesday' => 'Quarta-feira', 'Thursday' => 'Quinta-feira', 'Friday' => 'Sexta-feira', 'Saturday' => 'Sábado', 'Sunday' => 'Domingo'];
+    return $dias[date('l', strtotime($data))] ?? date('l', strtotime($data));
 }
-
 function getStatusBadge($status) {
     $classes = ['agendada' => 'badge-agendada', 'realizada' => 'badge-realizada', 'cancelada' => 'badge-cancelada', 'remarcada' => 'badge-remarcada', 'aguardando_remarcacao' => 'badge-aguardando'];
     $icons = ['agendada' => 'fa-calendar-check', 'realizada' => 'fa-check-circle', 'cancelada' => 'fa-times-circle', 'remarcada' => 'fa-clock', 'aguardando_remarcacao' => 'fa-hourglass-half'];
     $labels = ['agendada' => '📅 Agendada', 'realizada' => '✅ Realizada', 'cancelada' => '❌ Cancelada', 'remarcada' => '🔄 Remarcada', 'aguardando_remarcacao' => '⏳ Aguardando'];
-    
-    $classe = $classes[$status] ?? 'badge-agendada';
-    $icone = $icons[$status] ?? 'fa-calendar-check';
-    $label = $labels[$status] ?? $status;
-    
-    return '<span class="' . $classe . '"><i class="fas ' . $icone . '"></i> ' . $label . '</span>';
+    return '<span class="' . ($classes[$status] ?? 'badge-agendada') . '"><i class="fas ' . ($icons[$status] ?? 'fa-calendar-check') . '"></i> ' . ($labels[$status] ?? $status) . '</span>';
 }
-
 function getTurnoLabel($turno) {
     $turnos = ['manha' => '☀️ Manhã', 'tarde' => '🌤️ Tarde', 'noite' => '🌙 Noite'];
     return $turnos[$turno] ?? $turno;
 }
-
-function isFimDeSemana($data) {
-    $diaSemana = date('N', strtotime($data));
-    return $diaSemana >= 6;
-}
-
-function isRecesso($data, $diasRecesso) {
-    return isset($diasRecesso[$data]);
-}
-
+function isFimDeSemana($data) { return date('N', strtotime($data)) >= 6; }
 function getDiaStatus($data, $diasRecesso) {
     if (isset($diasRecesso[$data])) {
         $recesso = $diasRecesso[$data];
         $tipoLabels = ['feriado' => 'Feriado', 'recesso' => 'Recesso', 'ponto_facultativo' => 'Ponto Facultativo', 'paralisacao' => 'Paralisação'];
-        $tipo = $tipoLabels[$recesso['tipo']] ?? 'Recesso';
-        return [
-            'status' => 'recesso', 'label' => $recesso['nome'], 'tipo' => $tipo,
-            'icon' => 'fa-calendar-times', 'color' => '#dc3545', 'bg' => '#ffe9e9'
-        ];
+        return ['status' => 'recesso', 'label' => $recesso['nome'], 'tipo' => $tipoLabels[$recesso['tipo']] ?? 'Recesso', 'icon' => 'fa-calendar-times', 'color' => '#dc3545', 'bg' => '#ffe9e9'];
     }
-    
     if (isFimDeSemana($data)) {
         $diaSemana = date('l', strtotime($data));
         $dias = ['Saturday' => 'Sábado', 'Sunday' => 'Domingo'];
-        return [
-            'status' => 'fim_de_semana', 'label' => $dias[$diaSemana] ?? 'Fim de semana', 'tipo' => 'Fim de semana',
-            'icon' => 'fa-calendar-week', 'color' => '#6c757d', 'bg' => '#f5f5f5'
-        ];
+        return ['status' => 'fim_de_semana', 'label' => $dias[$diaSemana] ?? 'Fim de semana', 'tipo' => 'Fim de semana', 'icon' => 'fa-calendar-week', 'color' => '#6c757d', 'bg' => '#f5f5f5'];
     }
     return null;
 }
@@ -278,7 +218,7 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
     <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600;14..32,700&display=swap" rel="stylesheet"/>
     
     <style>
-        /* MANTIDO O MESMO CSS DO SEU ARQUIVO ORIGINAL */
+        /* [MANTIDO O MESMO CSS DO SEU ARQUIVO ORIGINAL] */
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Inter', sans-serif; background: #f0f4fb; display: flex; height: 100vh; overflow: hidden; }
         .main { flex: 1; padding: 28px 36px 20px; overflow-y: auto; display: flex; flex-direction: column; min-height: 0; }
@@ -431,7 +371,12 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
         <header class="page-header">
             <div>
                 <h1 class="page-title"><i class="fas fa-graduation-cap"></i> Detalhes do Curso</h1>
-                <p class="page-subtitle">Visualize todas as informações do curso e sua grade de aulas</p>
+                <p class="page-subtitle">
+                    Visualize todas as informações do curso e sua grade de aulas
+                    <?php if (!empty($nomeUnidade)): ?>
+                        • <strong><?php echo htmlspecialchars($nomeUnidade); ?></strong>
+                    <?php endif; ?>
+                </p>
             </div>
             <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                 <a href="listar_cursos.php" class="btn btn-secondary">
@@ -773,6 +718,5 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
 
         <?php include_once __DIR__ . '/../INCLUDES/footer.php'; ?>
     </main>
-
 </body>
 </html>

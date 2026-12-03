@@ -1,4 +1,3 @@
-
 <?php
 // ============================================================
 // ARQUIVO: RECESSOS/listar_recesso.php
@@ -238,7 +237,6 @@ $message = getMessage();
         .page-title { font-size: 24px; font-weight: 700; color: #0e1a2b; }
         .page-title i { color: #1a73e8; margin-right: 10px; }
         .page-subtitle { font-size: 14px; color: #7a8aa0; margin-top: 4px; }
-        .unidade-atual { font-size: 13px; color: #1a73e8; font-weight: 600; margin-top: 7px; }
         .btn { padding: 9px 20px; border-radius: 60px; border: none; font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; transition: all 0.2s; text-decoration: none; }
         .btn-secondary { background: #e2e9f3; color: #1a2639; border: 1px solid #d8e0ec; }
         .btn-secondary:hover { background: #d0dbe8; }
@@ -323,11 +321,7 @@ $message = getMessage();
 
                 <p class="page-subtitle">
                     Visualize todos os recessos registrados com seus detalhes
-                </p>
-
-                <p class="unidade-atual">
-                    <i class="fas fa-building"></i>
-                    Unidade atual: <?php echo htmlspecialchars($nome_unidade_atual); ?>
+                    .<strong><?php echo htmlspecialchars($nome_unidade_atual); ?></strong>
                 </p>
             </div>
 

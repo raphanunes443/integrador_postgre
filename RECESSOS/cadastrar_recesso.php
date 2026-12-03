@@ -769,7 +769,7 @@ $titulo = 'Registrar Recesso - Gerenciamento de Ambientes';
         <header class="page-header">
             <div>
                 <h1 class="page-title"><i class="fas fa-calendar-times"></i> Registrar Recesso</h1>
-                <p class="page-subtitle">Registre feriados, recessos ou paralisação de aulas · Unidade: <strong><?php echo htmlspecialchars($nomeUnidadeAtual, ENT_QUOTES, 'UTF-8'); ?></strong></p>
+                <p class="page-subtitle">Registre feriados, recessos ou paralisação de aulas · <strong><?php echo htmlspecialchars($nomeUnidadeAtual, ENT_QUOTES, 'UTF-8'); ?></strong></p>
             </div>
             <a href="listar_recesso.php" class="btn btn-secondary"><i class="fas fa-arrow-left"></i> Ver Recessos</a>
         </header>

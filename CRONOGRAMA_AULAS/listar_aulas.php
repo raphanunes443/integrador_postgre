@@ -31,6 +31,23 @@ $id_cliente = getClienteId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
+// Buscar o nome da unidade atual para exibir no cabeçalho.
+try {
+    $stmt_unidade = $conn->prepare(
+        "SELECT nome_unidade
+         FROM unidades
+         WHERE id_unidade = :id_unidade
+           AND id_cliente = :id_cliente"
+    );
+    $stmt_unidade->execute([
+        ':id_unidade' => $id_unidade_usuario,
+        ':id_cliente' => $id_cliente
+    ]);
+    $nomeUnidade = $stmt_unidade->fetchColumn() ?: 'Unidade não definida';
+} catch (PDOException $e) {
+    $nomeUnidade = 'Unidade não definida';
+}
+
 $pode_editar = in_array($tipo_usuario, ['admin_cliente', 'gerente']);
 $pode_cadastrar = in_array($tipo_usuario, ['admin_cliente', 'gerente']);
 
@@ -60,19 +77,32 @@ try {
                 u.nome_unidade,
                 (SELECT COUNT(*) 
                  FROM cronograma c2 
-                 WHERE c2.id_curso = c.id_curso 
+                 WHERE c2.id_curso = c.id_curso
                  AND c2.id_cliente = c.id_cliente
-                 AND c2.status_aula != 'cancelada' 
+                 AND c2.id_unidade = c.id_unidade
+                 AND c2.status_aula != 'cancelada'
                  AND (c2.data_aula < c.data_aula OR (c2.data_aula = c.data_aula AND c2.id_aula <= c.id_aula))) AS numero_aula_ordem
             FROM cronograma c
-            LEFT JOIN cursos cu ON c.id_curso = cu.id_curso AND cu.id_cliente = c.id_cliente
-            LEFT JOIN funcionarios f ON c.id_professor = f.id_funcionario AND f.id_cliente = c.id_cliente
-            LEFT JOIN salas s ON c.id_sala = s.id_sala AND s.id_cliente = c.id_cliente
-            LEFT JOIN unidades u ON cu.id_unidade = u.id_unidade AND u.id_cliente = c.id_cliente
+            LEFT JOIN cursos cu
+                ON c.id_curso = cu.id_curso
+                AND cu.id_cliente = c.id_cliente
+                AND cu.id_unidade = c.id_unidade
+            LEFT JOIN funcionarios f
+                ON c.id_professor = f.id_funcionario
+                AND f.id_cliente = c.id_cliente
+                AND (f.id_unidade = c.id_unidade OR f.id_unidade IS NULL)
+            LEFT JOIN salas s
+                ON c.id_sala = s.id_sala
+                AND s.id_cliente = c.id_cliente
+                AND s.id_unidade = c.id_unidade
+            LEFT JOIN unidades u
+                ON c.id_unidade = u.id_unidade
+                AND u.id_cliente = c.id_cliente
             WHERE c.data_aula = :data_aula
             AND c.id_cliente = :id_cliente
-            AND cu.id_unidade = :id_unidade"; // TRAVA MULTI-TENANT AQUI
-            
+            AND c.id_unidade = :id_unidade
+            AND cu.id_unidade = :id_unidade";
+
     $params = [
         ':data_aula' => $data_selecionada,
         ':id_cliente' => $id_cliente,
@@ -317,7 +347,12 @@ $isHoje = ($data_selecionada === $hoje);
         <header class="page-header">
             <div>
                 <h1 class="page-title"><i class="fas fa-calendar-day"></i> Aulas do Dia</h1>
-                <p class="page-subtitle">Visualize todas as aulas da data selecionada</p>
+                <p class="page-subtitle">
+                    Visualize todas as aulas da data selecionada
+                    <?php if (!empty($nomeUnidade)): ?>
+                        • <strong><?php echo htmlspecialchars($nomeUnidade, ENT_QUOTES, 'UTF-8'); ?></strong>
+                    <?php endif; ?>
+                </p>
             </div>
             <div class="header-actions">
                 <?php if ($pode_cadastrar): ?>

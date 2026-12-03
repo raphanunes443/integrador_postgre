@@ -64,15 +64,17 @@ try {
                  FROM cronograma c2 
                  WHERE c2.id_curso = c.id_curso 
                  AND c2.id_cliente = c.id_cliente
+                 AND c2.id_unidade = c.id_unidade
                  AND c2.status_aula != 'cancelada' 
                  AND (c2.data_aula < c.data_aula OR (c2.data_aula = c.data_aula AND c2.id_aula <= c.id_aula))) AS numero_aula_ordem
             FROM cronograma c
-            LEFT JOIN cursos cu ON c.id_curso = cu.id_curso AND cu.id_cliente = c.id_cliente
-            LEFT JOIN funcionarios f ON c.id_professor = f.id_funcionario AND f.id_cliente = c.id_cliente
-            LEFT JOIN salas s ON c.id_sala = s.id_sala AND s.id_cliente = c.id_cliente
+            LEFT JOIN cursos cu ON c.id_curso = cu.id_curso AND cu.id_cliente = c.id_cliente AND cu.id_unidade = c.id_unidade
+            LEFT JOIN funcionarios f ON c.id_professor = f.id_funcionario AND f.id_cliente = c.id_cliente AND (f.id_unidade = c.id_unidade OR f.id_unidade IS NULL)
+            LEFT JOIN salas s ON c.id_sala = s.id_sala AND s.id_cliente = c.id_cliente AND s.id_unidade = c.id_unidade
             LEFT JOIN unidades u ON cu.id_unidade = u.id_unidade AND u.id_cliente = c.id_cliente
             WHERE c.id_aula = :id_aula 
             AND c.id_cliente = :id_cliente
+            AND c.id_unidade = :id_unidade
             AND cu.id_unidade = :id_unidade"; // TRAVA MULTI-TENANT
     
     $stmt = $conn->prepare($sql);
@@ -100,17 +102,18 @@ try {
 }
 
 // ============================================================
-// BUSCAR LISTAS PARA SELECTS (FILTRADAS POR CLIENTE)
+// BUSCAR LISTAS PARA SELECTS (FILTRADAS POR CLIENTE E UNIDADE)
 // ============================================================
 try {
     $sqlProfessores = "SELECT id_funcionario, nome_funcionario 
                        FROM funcionarios 
                        WHERE cargo_funcionario = 'professor' 
                        AND status_acesso = 'ativo'
-                       AND id_cliente = :id_cliente 
+                       AND id_cliente = :id_cliente
+                       AND (id_unidade = :id_unidade OR id_unidade IS NULL)
                        ORDER BY nome_funcionario";
     $stmtProfessores = $conn->prepare($sqlProfessores);
-    $stmtProfessores->execute([':id_cliente' => $id_cliente]);
+    $stmtProfessores->execute([':id_cliente' => $id_cliente, ':id_unidade' => $id_unidade_usuario]);
     $professores = $stmtProfessores->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
     $professores = [];
@@ -163,27 +166,30 @@ try {
 // ============================================================
 // FUNÇÃO PARA RECALCULAR DATA DE FIM DO CURSO
 // ============================================================
-function recalcularDataFimCurso($conn, $id_curso, $id_cliente) {
+function recalcularDataFimCurso($conn, $id_curso, $id_cliente, $id_unidade) {
     try {
         $sql = "SELECT MAX(data_aula) as ultima_data FROM cronograma 
                 WHERE id_curso = :id_curso 
                 AND id_cliente = :id_cliente
+                AND id_unidade = :id_unidade
                 AND status_aula NOT IN ('cancelada')";
         $stmt = $conn->prepare($sql);
         $stmt->execute([
             ':id_curso' => $id_curso,
-            ':id_cliente' => $id_cliente
+            ':id_cliente' => $id_cliente,
+            ':id_unidade' => $id_unidade
         ]);
         $resultado = $stmt->fetch(PDO::FETCH_ASSOC);
         
         if ($resultado && $resultado['ultima_data']) {
             $sqlUpdate = "UPDATE cursos SET data_fim_curso_calculada = :data_fim 
-                          WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
+                          WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
             $stmtUpdate = $conn->prepare($sqlUpdate);
             $stmtUpdate->execute([
                 ':data_fim' => $resultado['ultima_data'],
                 ':id_curso' => $id_curso,
-                ':id_cliente' => $id_cliente
+                ':id_cliente' => $id_cliente,
+                ':id_unidade' => $id_unidade
             ]);
             return ['success' => true, 'data_fim' => $resultado['ultima_data']];
         }
@@ -202,7 +208,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
     $data_aula = $_GET['data_aula'] ?? '';
     $horario_inicio = $_GET['horario_inicio'] ?? '';
     $horario_fim = $_GET['horario_fim'] ?? '';
-    $id_aula_atual = $_GET['id_aula'] ?? 0;
+    $id_aula_atual = $id_aula;
     
     if (empty($data_aula) || empty($horario_inicio) || empty($horario_fim)) {
         echo json_encode(['error' => 'Dados incompletos']);
@@ -247,10 +253,11 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
                             cron.horario_fim,
                             cursos.nome_curso
                         FROM cronograma cron
-                        LEFT JOIN cursos ON cron.id_curso = cursos.id_curso AND cursos.id_cliente = cron.id_cliente
+                        LEFT JOIN cursos ON cron.id_curso = cursos.id_curso AND cursos.id_cliente = cron.id_cliente AND cursos.id_unidade = cron.id_unidade
                         WHERE cron.id_sala = :id_sala 
                         AND cron.data_aula = :data_aula 
                         AND cron.id_cliente = :id_cliente
+                        AND cron.id_unidade = :id_unidade
                         AND cron.id_aula != :id_aula_atual
                         AND (
                             (cron.horario_inicio < :horario_fim AND cron.horario_fim > :horario_inicio)
@@ -262,7 +269,8 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
                 ':id_aula_atual' => $id_aula_atual,
                 ':horario_inicio' => $horario_inicio,
                 ':horario_fim' => $horario_fim,
-                ':id_cliente' => $id_cliente
+                ':id_cliente' => $id_cliente,
+                ':id_unidade' => $id_unidade_usuario
             ]);
             $conflito = $stmtCheck->fetch(PDO::FETCH_ASSOC);
             
@@ -324,7 +332,7 @@ $mensagem_sucesso = '';
 $mensagem_erro = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $id_curso = $_POST['id_curso'] ?? '';
+    $id_curso = $aula['id_curso'];
     $id_professor = $_POST['id_professor'] ?? null;
     $id_sala = $_POST['id_sala'] ?? '';
     $data_aula = $_POST['data_aula'] ?? '';
@@ -337,11 +345,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     
     // Verificar status do curso antes de processar
     try {
-        $sqlStatusCurso = "SELECT status_curso FROM cursos WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
+        $sqlStatusCurso = "SELECT status_curso FROM cursos WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
         $stmtStatus = $conn->prepare($sqlStatusCurso);
         $stmtStatus->execute([
             ':id_curso' => $id_curso,
-            ':id_cliente' => $id_cliente
+            ':id_cliente' => $id_cliente,
+            ':id_unidade' => $id_unidade_usuario
         ]);
         $statusCurso = $stmtStatus->fetchColumn();
         
@@ -367,6 +376,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!empty($horario_inicio) && !empty($horario_fim) && $horario_inicio >= $horario_fim) {
         $erros[] = 'Horário de início deve ser anterior ao horário de fim.';
     }
+
+    // Confirmar que a sala escolhida pertence à unidade atual.
+    if (!empty($id_sala)) {
+        $stmtValidarSala = $conn->prepare("SELECT COUNT(*) FROM salas WHERE id_sala = :id_sala AND id_cliente = :id_cliente AND id_unidade = :id_unidade AND status_sala != 'inativa'");
+        $stmtValidarSala->execute([
+            ':id_sala' => $id_sala,
+            ':id_cliente' => $id_cliente,
+            ':id_unidade' => $id_unidade_usuario
+        ]);
+        if ((int)$stmtValidarSala->fetchColumn() === 0) {
+            $erros[] = 'A sala selecionada não pertence à unidade atual ou está inativa.';
+        }
+    }
+
+    // Confirmar que o professor pertence ao cliente e à unidade (ou é compartilhado).
+    if (!empty($id_professor)) {
+        $stmtValidarProfessor = $conn->prepare("SELECT COUNT(*) FROM funcionarios WHERE id_funcionario = :id_professor AND id_cliente = :id_cliente AND (id_unidade = :id_unidade OR id_unidade IS NULL) AND cargo_funcionario = 'professor' AND status_acesso = 'ativo'");
+        $stmtValidarProfessor->execute([
+            ':id_professor' => $id_professor,
+            ':id_cliente' => $id_cliente,
+            ':id_unidade' => $id_unidade_usuario
+        ]);
+        if ((int)$stmtValidarProfessor->fetchColumn() === 0) {
+            $erros[] = 'O professor selecionado não está disponível nesta unidade.';
+        }
+    }
     
     if (empty($erros)) {
         try {
@@ -386,6 +421,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             WHERE id_sala = :id_sala 
                             AND data_aula = :nova_data 
                             AND id_cliente = :id_cliente
+                            AND id_unidade = :id_unidade
                             AND id_aula != :id_aula
                             AND ((horario_inicio < :horario_fim AND horario_fim > :horario_inicio))";
                 $stmtCheck = $conn->prepare($sqlCheck);
@@ -393,6 +429,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ':id_sala' => $id_sala,
                     ':nova_data' => $nova_data,
                     ':id_cliente' => $id_cliente,
+                    ':id_unidade' => $id_unidade_usuario,
                     ':id_aula' => $id_aula,
                     ':horario_inicio' => $horario_inicio,
                     ':horario_fim' => $horario_fim
@@ -403,17 +440,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 data_aula = :nova_data,
                                 status_aula = 'agendada',
                                 observacao = COALESCE(observacao, '') || ' | Aula remarcada de ' || :data_original::text || ' para ' || :nova_data_exibicao::text
-                            WHERE id_aula = :id_aula AND id_cliente = :id_cliente";
+                            WHERE id_aula = :id_aula AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
                 $stmtUpdate = $conn->prepare($sqlUpdate);
                 $stmtUpdate->execute([
                     ':nova_data' => $nova_data,
                     ':data_original' => date('d/m/Y', strtotime($data_original)),
                     ':nova_data_exibicao' => date('d/m/Y', strtotime($nova_data)),
                     ':id_aula' => $id_aula,
-                    ':id_cliente' => $id_cliente
+                    ':id_cliente' => $id_cliente,
+                    ':id_unidade' => $id_unidade_usuario
                 ]);
                 
-                $resultadoRecalculo = recalcularDataFimCurso($conn, $id_curso_atual, $id_cliente);
+                $resultadoRecalculo = recalcularDataFimCurso($conn, $id_curso_atual, $id_cliente, $id_unidade_usuario);
                 if (!$resultadoRecalculo['success']) throw new Exception($resultadoRecalculo['message']);
                 
                 $conn->commit();
@@ -426,11 +464,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $sqlUpdate = "UPDATE cronograma SET 
                                 status_aula = 'cancelada',
                                 observacao = COALESCE(observacao, '') || ' | Aula cancelada em ' || NOW()::text
-                            WHERE id_aula = :id_aula AND id_cliente = :id_cliente";
+                            WHERE id_aula = :id_aula AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
                 $stmtUpdate = $conn->prepare($sqlUpdate);
-                $stmtUpdate->execute([':id_aula' => $id_aula, ':id_cliente' => $id_cliente]);
+                $stmtUpdate->execute([':id_aula' => $id_aula, ':id_cliente' => $id_cliente, ':id_unidade' => $id_unidade_usuario]);
                 
-                $resultadoRecalculo = recalcularDataFimCurso($conn, $id_curso_atual, $id_cliente);
+                $resultadoRecalculo = recalcularDataFimCurso($conn, $id_curso_atual, $id_cliente, $id_unidade_usuario);
                 if (!$resultadoRecalculo['success']) throw new Exception($resultadoRecalculo['message']);
                 
                 $conn->commit();
@@ -443,6 +481,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         WHERE id_sala = :id_sala 
                         AND data_aula = :data_aula 
                         AND id_cliente = :id_cliente
+                        AND id_unidade = :id_unidade
                         AND id_aula != :id_aula
                         AND ((horario_inicio < :horario_fim AND horario_fim > :horario_inicio))";
             $stmtCheck = $conn->prepare($sqlCheck);
@@ -450,6 +489,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':id_sala' => $id_sala,
                 ':data_aula' => $data_aula,
                 ':id_cliente' => $id_cliente,
+                ':id_unidade' => $id_unidade_usuario,
                 ':id_aula' => $id_aula,
                 ':horario_inicio' => $horario_inicio,
                 ':horario_fim' => $horario_fim
@@ -463,7 +503,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             horario_fim = :horario_fim,
                             status_aula = :status_aula,
                             observacao = COALESCE(observacao, '') || ' | ' || :observacao::text
-                        WHERE id_aula = :id_aula AND id_cliente = :id_cliente";
+                        WHERE id_aula = :id_aula AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
             
             $stmtUpdate = $conn->prepare($sqlUpdate);
             $stmtUpdate->execute([
@@ -474,10 +514,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':status_aula' => $status_aula,
                 ':observacao' => $observacao,
                 ':id_aula' => $id_aula,
-                ':id_cliente' => $id_cliente
+                ':id_cliente' => $id_cliente,
+                ':id_unidade' => $id_unidade_usuario
             ]);
             
-            $resultadoRecalculo = recalcularDataFimCurso($conn, $id_curso_atual, $id_cliente);
+            $resultadoRecalculo = recalcularDataFimCurso($conn, $id_curso_atual, $id_cliente, $id_unidade_usuario);
             if (!$resultadoRecalculo['success']) throw new Exception($resultadoRecalculo['message']);
             
             $conn->commit();
@@ -617,7 +658,7 @@ $titulo = 'Editar Aula - Gerenciamento de Ambientes';
         <header class="page-header">
             <div>
                 <h1 class="page-title"><i class="fas fa-edit"></i> Editar Aula</h1>
-                <p class="page-subtitle">Atualize as informações da aula selecionada</p>
+                <p class="page-subtitle">Atualize as informações da aula selecionada • <strong><?php echo htmlspecialchars($aula['nome_unidade'] ?? 'Unidade não definida'); ?></strong></p>
             </div>
             <a href="listar_aulas.php" class="btn btn-secondary">
                 <i class="fas fa-arrow-left"></i> Voltar

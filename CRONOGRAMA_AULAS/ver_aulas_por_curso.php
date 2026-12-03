@@ -33,6 +33,25 @@ $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
 $pode_editar = in_array($tipo_usuario, ['admin_cliente', 'gerente']);
 
+// Buscar o nome da unidade atualmente selecionada.
+$nome_unidade = 'Unidade não identificada';
+try {
+    $stmtUnidade = $conn->prepare(
+        "SELECT nome_unidade
+         FROM unidades
+         WHERE id_unidade = :id_unidade
+           AND id_cliente = :id_cliente
+         LIMIT 1"
+    );
+    $stmtUnidade->execute([
+        ':id_unidade' => $id_unidade_usuario,
+        ':id_cliente' => $id_cliente
+    ]);
+    $nome_unidade = $stmtUnidade->fetchColumn() ?: 'Unidade não identificada';
+} catch (PDOException $e) {
+    $nome_unidade = 'Unidade não identificada';
+}
+
 // ============================================================
 // BUSCAR CURSOS PARA O SELECT (FILTRADOS POR CLIENTE E UNIDADE)
 // ============================================================
@@ -56,7 +75,7 @@ try {
                     SUM(CASE WHEN cron.status_aula = 'cancelada' THEN 1 ELSE 0 END) AS aulas_canceladas
                 FROM cursos c
                 LEFT JOIN unidades u ON c.id_unidade = u.id_unidade AND u.id_cliente = c.id_cliente
-                LEFT JOIN cronograma cron ON c.id_curso = cron.id_curso AND cron.id_cliente = c.id_cliente
+                LEFT JOIN cronograma cron ON c.id_curso = cron.id_curso AND cron.id_cliente = c.id_cliente AND cron.id_unidade = c.id_unidade
                 WHERE c.status_curso = 'ativo'
                 AND c.id_cliente = :id_cliente
                 AND c.id_unidade = :id_unidade"; // TRAVA MULTI-TENANT
@@ -101,7 +120,7 @@ if (isset($_GET['id_curso']) && !empty($_GET['id_curso'])) {
                         SUM(CASE WHEN cron.status_aula = 'cancelada' THEN 1 ELSE 0 END) AS aulas_canceladas
                     FROM cursos c
                     LEFT JOIN unidades u ON c.id_unidade = u.id_unidade AND u.id_cliente = c.id_cliente
-                    LEFT JOIN cronograma cron ON c.id_curso = cron.id_curso AND cron.id_cliente = c.id_cliente
+                    LEFT JOIN cronograma cron ON c.id_curso = cron.id_curso AND cron.id_cliente = c.id_cliente AND cron.id_unidade = c.id_unidade
                     WHERE c.id_curso = :id_curso
                     AND c.id_cliente = :id_cliente
                     AND c.id_unidade = :id_unidade
@@ -133,16 +152,18 @@ if (isset($_GET['id_curso']) && !empty($_GET['id_curso'])) {
                             f.nome_funcionario AS nome_professor,
                             f.email_funcionario AS email_professor
                         FROM cronograma cron
-                        LEFT JOIN salas s ON cron.id_sala = s.id_sala AND s.id_cliente = cron.id_cliente
-                        LEFT JOIN funcionarios f ON cron.id_professor = f.id_funcionario AND f.id_cliente = cron.id_cliente
+                        LEFT JOIN salas s ON cron.id_sala = s.id_sala AND s.id_cliente = cron.id_cliente AND s.id_unidade = cron.id_unidade
+                        LEFT JOIN funcionarios f ON cron.id_professor = f.id_funcionario AND f.id_cliente = cron.id_cliente AND (f.id_unidade = cron.id_unidade OR f.id_unidade IS NULL)
                         WHERE cron.id_curso = :id_curso
                         AND cron.id_cliente = :id_cliente
+                        AND cron.id_unidade = :id_unidade
                         ORDER BY cron.data_aula ASC, cron.horario_inicio ASC";
             
             $stmtAulas = $conn->prepare($sqlAulas);
             $stmtAulas->execute([
                 ':id_curso' => $idCurso,
-                ':id_cliente' => $id_cliente
+                ':id_cliente' => $id_cliente,
+                ':id_unidade' => $id_unidade_usuario
             ]);
             $aulas = $stmtAulas->fetchAll(PDO::FETCH_ASSOC);
             
@@ -360,7 +381,7 @@ $message = getMessage();
         <header class="page-header">
             <div>
                 <h1 class="page-title"><i class="fas fa-chalkboard-teacher"></i> Ver Aulas por Curso</h1>
-                <p class="page-subtitle">Visualize todos os dados do curso e a lista completa de aulas</p>
+                <p class="page-subtitle">Visualize todos os dados do curso e a lista completa de aulas • <strong><?php echo htmlspecialchars($nome_unidade, ENT_QUOTES, 'UTF-8'); ?></strong></p>
             </div>
             <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                 <a href="listar_aulas.php" class="btn btn-secondary"><i class="fas fa-arrow-left"></i> Voltar</a>

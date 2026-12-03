@@ -79,6 +79,27 @@ function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
 }
 
 // ============================================================
+// BUSCAR UNIDADE ATUAL E INICIALIZAR MENSAGENS
+// ============================================================
+$mensagem_sucesso = '';
+$mensagem_erro = '';
+$nome_unidade = 'Unidade não identificada';
+
+try {
+    $stmtUnidade = $conn->prepare("SELECT nome_unidade FROM unidades WHERE id_unidade = :id_unidade AND id_cliente = :id_cliente LIMIT 1");
+    $stmtUnidade->execute([
+        ':id_unidade' => $id_unidade_usuario,
+        ':id_cliente' => $id_cliente
+    ]);
+    $nomeUnidadeEncontrada = $stmtUnidade->fetchColumn();
+    if ($nomeUnidadeEncontrada) {
+        $nome_unidade = $nomeUnidadeEncontrada;
+    }
+} catch (PDOException $e) {
+    $nome_unidade = 'Unidade não identificada';
+}
+
+// ============================================================
 // BUSCAR LISTAS PARA SELECTS (FILTRADAS POR CLIENTE E UNIDADE)
 // ============================================================
 try {
@@ -87,10 +108,14 @@ try {
                        FROM funcionarios 
                        WHERE cargo_funcionario = 'professor' 
                        AND status_acesso = 'ativo'
-                       AND id_cliente = :id_cliente 
+                       AND id_cliente = :id_cliente
+                       AND (id_unidade = :id_unidade OR id_unidade IS NULL)
                        ORDER BY nome_funcionario";
     $stmtProfessores = $conn->prepare($sqlProfessores);
-    $stmtProfessores->execute([':id_cliente' => $id_cliente]);
+    $stmtProfessores->execute([
+        ':id_cliente' => $id_cliente,
+        ':id_unidade' => $id_unidade_usuario
+    ]);
     $professores = $stmtProfessores->fetchAll(PDO::FETCH_ASSOC);
     
     // Cursos (Filtrados por unidade da sessão)
@@ -108,7 +133,7 @@ try {
                     c.id_cliente,
                     SUM(CASE WHEN cron.status_aula != 'cancelada' THEN 1 ELSE 0 END) AS aulas_ativas
                 FROM cursos c
-                LEFT JOIN cronograma cron ON c.id_curso = cron.id_curso AND cron.id_cliente = c.id_cliente
+                LEFT JOIN cronograma cron ON c.id_curso = cron.id_curso AND cron.id_cliente = c.id_cliente AND cron.id_unidade = c.id_unidade
                 WHERE c.status_curso = 'ativo'
                 AND c.id_cliente = :id_cliente
                 AND c.id_unidade = :id_unidade"; // TRAVA MULTI-TENANT
@@ -164,8 +189,6 @@ try {
 // ============================================================
 // PROCESSAR FORMULÁRIO DE CADASTRO
 // ============================================================
-$mensagem_sucesso = '';
-$mensagem_erro = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $id_curso = $_POST['id_curso'] ?? '';
@@ -194,6 +217,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     
     if (empty($erros)) {
         try {
+            // Validar sala dentro do cliente e da unidade da sessão.
+            $stmtSalaValida = $conn->prepare("SELECT id_sala FROM salas WHERE id_sala = :id_sala AND id_cliente = :id_cliente AND id_unidade = :id_unidade AND status_sala != 'inativa' LIMIT 1");
+            $stmtSalaValida->execute([
+                ':id_sala' => $id_sala,
+                ':id_cliente' => $id_cliente,
+                ':id_unidade' => $id_unidade_usuario
+            ]);
+            if (!$stmtSalaValida->fetchColumn()) {
+                throw new RuntimeException('A sala selecionada não pertence à unidade atual ou está inativa.');
+            }
+
+            // Professor é opcional; quando informado, deve pertencer ao cliente e ser da unidade ou compartilhado.
+            if (!empty($id_professor)) {
+                $stmtProfessorValido = $conn->prepare("SELECT id_funcionario FROM funcionarios WHERE id_funcionario = :id_professor AND id_cliente = :id_cliente AND cargo_funcionario = 'professor' AND status_acesso = 'ativo' AND (id_unidade = :id_unidade OR id_unidade IS NULL) LIMIT 1");
+                $stmtProfessorValido->execute([
+                    ':id_professor' => $id_professor,
+                    ':id_cliente' => $id_cliente,
+                    ':id_unidade' => $id_unidade_usuario
+                ]);
+                if (!$stmtProfessorValido->fetchColumn()) {
+                    throw new RuntimeException('O professor selecionado não pertence à unidade atual ou não está ativo.');
+                }
+            }
+
             // Verificar se o curso pertence à unidade atual
             $sqlCurso = "SELECT data_inicio_curso, data_fim_curso_calculada, dias_letivos, dias_semana, numero_curso, nome_curso
                          FROM cursos 
@@ -220,11 +267,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $mensagem_erro = '❌ O curso não possui data de início definida.';
                 } else {
                     // Verificar aulas existentes
-                    $sqlVerificar = "SELECT COUNT(*) as total FROM cronograma WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
+                    $sqlVerificar = "SELECT COUNT(*) as total FROM cronograma WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
                     $stmtVerificar = $conn->prepare($sqlVerificar);
                     $stmtVerificar->execute([
                         ':id_curso' => $id_curso,
-                        ':id_cliente' => $id_cliente
+                        ':id_cliente' => $id_cliente,
+                        ':id_unidade' => $id_unidade_usuario
                     ]);
                     $aulasExistentes = $stmtVerificar->fetchColumn();
                     
@@ -294,11 +342,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                                         cursos.nome_curso,
                                                         funcionarios.nome_funcionario AS professor
                                                     FROM cronograma cron
-                                                    LEFT JOIN cursos ON cron.id_curso = cursos.id_curso AND cursos.id_cliente = cron.id_cliente
-                                                    LEFT JOIN funcionarios ON cron.id_professor = funcionarios.id_funcionario AND funcionarios.id_cliente = cron.id_cliente
+                                                    LEFT JOIN cursos ON cron.id_curso = cursos.id_curso AND cursos.id_cliente = cron.id_cliente AND cursos.id_unidade = cron.id_unidade
+                                                    LEFT JOIN funcionarios ON cron.id_professor = funcionarios.id_funcionario AND funcionarios.id_cliente = cron.id_cliente AND (funcionarios.id_unidade = cron.id_unidade OR funcionarios.id_unidade IS NULL)
                                                     WHERE cron.id_sala = :id_sala 
                                                     AND cron.data_aula = :data_aula 
                                                     AND cron.id_cliente = :id_cliente
+                                                    AND cron.id_unidade = :id_unidade
                                                     AND (
                                                         (cron.horario_inicio < :horario_fim AND cron.horario_fim > :horario_inicio)
                                                     )";
@@ -308,7 +357,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     ':data_aula' => $dataFormatada,
                                     ':horario_inicio' => $horario_inicio,
                                     ':horario_fim' => $horario_fim,
-                                    ':id_cliente' => $id_cliente
+                                    ':id_cliente' => $id_cliente,
+                                    ':id_unidade' => $id_unidade_usuario
                                 ]);
                                 $aulaConflitante = $stmtCheckDetalhado->fetch(PDO::FETCH_ASSOC);
                                 
@@ -390,12 +440,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     
                                     // ATUALIZAR DATA DE FIM DO CURSO
                                     if ($ultimaData) {
-                                        $sqlUpdateFim = "UPDATE cursos SET data_fim_curso_calculada = :data_fim WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
+                                        $sqlUpdateFim = "UPDATE cursos SET data_fim_curso_calculada = :data_fim WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
                                         $stmtUpdateFim = $conn->prepare($sqlUpdateFim);
                                         $stmtUpdateFim->execute([
                                             ':data_fim' => $ultimaData,
                                             ':id_curso' => $id_curso,
-                                            ':id_cliente' => $id_cliente
+                                            ':id_cliente' => $id_cliente,
+                                            ':id_unidade' => $id_unidade_usuario
                                         ]);
                                     }
                                     
@@ -425,8 +476,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
                 }
             }
-        } catch (PDOException $e) {
-            $mensagem_erro = '❌ Erro ao processar cadastro: ' . $e->getMessage();
+        } catch (Throwable $e) {
+            $mensagem_erro = '❌ ' . $e->getMessage();
         }
     } else {
         $mensagem_erro = '⚠️ ' . implode(' ', $erros);
@@ -453,11 +504,12 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
         // Buscar dados do curso
         $sqlCurso = "SELECT data_inicio_curso, data_fim_curso_calculada, dias_letivos, dias_semana, id_unidade 
                      FROM cursos 
-                     WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
+                     WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
         $stmtCurso = $conn->prepare($sqlCurso);
         $stmtCurso->execute([
             ':id_curso' => $id_curso,
-            ':id_cliente' => $id_cliente
+            ':id_cliente' => $id_cliente,
+            ':id_unidade' => $id_unidade_usuario
         ]);
         $curso = $stmtCurso->fetch(PDO::FETCH_ASSOC);
         
@@ -562,10 +614,11 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
                     
                     $sqlCheck = "SELECT cron.id_aula, cron.horario_inicio, cron.horario_fim, cursos.nome_curso
                                 FROM cronograma cron
-                                LEFT JOIN cursos ON cron.id_curso = cursos.id_curso AND cursos.id_cliente = cron.id_cliente
+                                LEFT JOIN cursos ON cron.id_curso = cursos.id_curso AND cursos.id_cliente = cron.id_cliente AND cursos.id_unidade = cron.id_unidade
                                 WHERE cron.id_sala = :id_sala 
                                 AND cron.data_aula = :data_aula 
                                 AND cron.id_cliente = :id_cliente
+                                AND cron.id_unidade = :id_unidade
                                 AND (
                                     (cron.horario_inicio < :horario_fim AND cron.horario_fim > :horario_inicio)
                                 )";
@@ -575,7 +628,8 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
                         ':data_aula' => $dataFormatada,
                         ':horario_inicio' => $horario_inicio,
                         ':horario_fim' => $horario_fim,
-                        ':id_cliente' => $id_cliente
+                        ':id_cliente' => $id_cliente,
+                        ':id_unidade' => $id_unidade_usuario
                     ]);
                     $conflito = $stmtCheck->fetch(PDO::FETCH_ASSOC);
                     
@@ -758,6 +812,7 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
             <div>
                 <h1 class="page-title"><i class="fas fa-calendar-plus"></i> Cadastrar Aulas</h1>
                 <p class="page-subtitle">Agende todas as aulas do curso de uma só vez</p>
+                <p class="page-subtitle"><i class="fas fa-building"></i> Unidade atual: <strong><?php echo htmlspecialchars($nome_unidade, ENT_QUOTES, 'UTF-8'); ?></strong></p>
             </div>
             <a href="listar_aulas.php" class="btn btn-secondary">
                 <i class="fas fa-arrow-left"></i> Voltar

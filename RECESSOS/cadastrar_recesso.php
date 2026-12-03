@@ -51,19 +51,22 @@ try {
 // ============================================================
 function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
     try {
-        $sql = "SELECT data_inicio, data_fim, id_cursos FROM recessos WHERE id_unidade = :id_unidade AND id_cliente = :id_cliente AND ativo = 1";
+        $sql = "SELECT data_inicio, data_fim, id_cursos
+                FROM recessos
+                WHERE (id_unidade = :id_unidade OR id_unidade IS NULL)
+                  AND id_cliente = :id_cliente
+                  AND ativo = 1";
         $params = [':id_unidade' => $id_unidade, ':id_cliente' => $id_cliente];
-        
-        if ($id_curso) {
-            $sql .= " AND (id_cursos IS NULL OR CAST(:id_curso AS TEXT) = ANY(string_to_array(id_cursos, ',')))";
-            $params[':id_curso'] = $id_curso;
+
+        if ($id_curso !== null) {
+            $sql .= " AND (id_cursos IS NULL OR id_cursos = '' OR CAST(:id_curso AS TEXT) = ANY(string_to_array(id_cursos, ',')))";
+            $params[':id_curso'] = (string)$id_curso;
         }
-        
+
         $stmt = $conn->prepare($sql);
-        foreach ($params as $key => $value) { $stmt->bindValue($key, $value); }
-        $stmt->execute();
+        $stmt->execute($params);
         $recessos = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        
+
         $diasRecesso = [];
         foreach ($recessos as $recesso) {
             $dataInicio = new DateTime($recesso['data_inicio']);
@@ -74,118 +77,334 @@ function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
                 $dataInicio->modify('+1 day');
             }
         }
-        return $diasRecesso;
-    } catch (PDOException $e) { return []; }
+
+        return array_values(array_unique($diasRecesso));
+    } catch (PDOException $e) {
+        throw new RuntimeException('Não foi possível consultar os dias de recesso.', 0, $e);
+    }
 }
 
-function empurrarAulas($conn, $data_inicio, $data_fim, $id_unidade, $id_cliente, $turnos, $tipos_curso, $cursos_selecionados = []) {
+function empurrarAulas(
+    $conn,
+    $data_inicio,
+    $data_fim,
+    $id_unidade,
+    $id_cliente,
+    $turnos,
+    $tipos_curso,
+    $cursos_selecionados = [],
+    $dias_semana_selecionados = []
+) {
     try {
-        $diasRecesso = buscarDiasRecesso($conn, $id_unidade, $id_cliente);
-        
-        $sqlBuscar = "SELECT c.id_aula, c.data_aula, c.id_curso, c.id_sala, c.horario_inicio, c.horario_fim, c.turno, cu.dias_semana, cu.id_unidade
+        $sqlBuscar = "SELECT c.id_aula, c.data_aula, c.id_curso, c.id_sala,
+                             c.horario_inicio, c.horario_fim, c.turno,
+                             cu.dias_semana, cu.id_unidade
                       FROM cronograma c
-                      INNER JOIN cursos cu ON c.id_curso = cu.id_curso AND cu.id_cliente = c.id_cliente
+                      INNER JOIN cursos cu
+                        ON cu.id_curso = c.id_curso
+                       AND cu.id_cliente = c.id_cliente
+                       AND cu.id_unidade = c.id_unidade
                       WHERE c.data_aula BETWEEN :data_inicio AND :data_fim
-                      AND c.status_aula IN ('agendada', 'remarcada')
-                      AND cu.id_unidade = :id_unidade
-                      AND c.id_cliente = :id_cliente";
-        
-        $params = [':data_inicio' => $data_inicio, ':data_fim' => $data_fim, ':id_unidade' => $id_unidade, ':id_cliente' => $id_cliente];
-        
-        if (!empty($turnos) && is_array($turnos)) {
+                        AND c.status_aula IN ('agendada', 'remarcada')
+                        AND c.id_unidade = :id_unidade
+                        AND cu.id_unidade = :id_unidade_curso
+                        AND c.id_cliente = :id_cliente";
+
+        $params = [
+            ':data_inicio' => $data_inicio,
+            ':data_fim' => $data_fim,
+            ':id_unidade' => $id_unidade,
+            ':id_unidade_curso' => $id_unidade,
+            ':id_cliente' => $id_cliente
+        ];
+
+        if (!empty($turnos)) {
             $placeholders = [];
-            foreach ($turnos as $i => $t) { $paramName = ":turno_{$i}"; $placeholders[] = $paramName; $params[$paramName] = $t; }
+            foreach (array_values($turnos) as $i => $turno) {
+                $key = ":turno_{$i}";
+                $placeholders[] = $key;
+                $params[$key] = $turno;
+            }
             $sqlBuscar .= " AND c.turno IN (" . implode(',', $placeholders) . ")";
         }
-        
-        if (!empty($tipos_curso) && is_array($tipos_curso)) {
+
+        if (!empty($tipos_curso)) {
             $placeholders = [];
-            foreach ($tipos_curso as $i => $t) { $paramName = ":tipo_{$i}"; $placeholders[] = $paramName; $params[$paramName] = $t; }
+            foreach (array_values($tipos_curso) as $i => $tipoCurso) {
+                $key = ":tipo_{$i}";
+                $placeholders[] = $key;
+                $params[$key] = $tipoCurso;
+            }
             $sqlBuscar .= " AND cu.tipo_curso IN (" . implode(',', $placeholders) . ")";
         }
-        
-        if (!empty($cursos_selecionados) && is_array($cursos_selecionados)) {
+
+        if (!empty($cursos_selecionados)) {
             $placeholders = [];
-            foreach ($cursos_selecionados as $i => $id) { $paramName = ":curso_{$i}"; $placeholders[] = $paramName; $params[$paramName] = $id; }
+            foreach (array_values($cursos_selecionados) as $i => $idCurso) {
+                $key = ":curso_{$i}";
+                $placeholders[] = $key;
+                $params[$key] = $idCurso;
+            }
             $sqlBuscar .= " AND c.id_curso IN (" . implode(',', $placeholders) . ")";
         }
-        
-        $sqlBuscar .= " ORDER BY c.data_aula ASC, c.horario_inicio ASC";
-        
-        $stmtBuscar = $conn->prepare($sqlBuscar);
-        foreach ($params as $key => $value) { $stmtBuscar->bindValue($key, $value); }
-        $stmtBuscar->execute();
-        $aulas = $stmtBuscar->fetchAll(PDO::FETCH_ASSOC);
-        
-        if (empty($aulas)) {
-            return ['success' => true, 'aulas_atualizadas' => 0, 'aulas_aguardando' => 0, 'cursos_afetados' => [], 'message' => 'Nenhuma aula encontrada no período do recesso com os filtros selecionados.'];
-        }
-        
-        $aulasAtualizadas = 0; $cursosAfetados = []; $aulasComErro = [];
-        
-        foreach ($aulas as $aula) {
-            $dataOriginal = $aula['data_aula'];
-            $dataAtual = new DateTime($dataOriginal);
-            $dataAtual->modify('+1 day');
-            $encontrouData = false; $tentativas = 0; $maxTentativas = 365;
-            
-            $diasSemanaMap = ['segunda' => 1, 'terca' => 2, 'quarta' => 3, 'quinta' => 4, 'sexta' => 5, 'sabado' => 6, 'domingo' => 7];
-            $diasSemanaArray = explode(',', $aula['dias_semana']);
-            $diasPermitidos = [];
-            foreach ($diasSemanaArray as $dia) { $dia = trim($dia); if (isset($diasSemanaMap[$dia])) { $diasPermitidos[] = $diasSemanaMap[$dia]; } }
-            
-            while (!$encontrouData && $tentativas < $maxTentativas) {
-                $diaSemana = (int)$dataAtual->format('N');
-                $dataStr = $dataAtual->format('Y-m-d');
-                
-                if (!in_array($diaSemana, $diasPermitidos)) { $dataAtual->modify('+1 day'); $tentativas++; continue; }
-                if (in_array($dataStr, $diasRecesso)) { $dataAtual->modify('+1 day'); $tentativas++; continue; }
-                
-                $sqlVerificar = "SELECT COUNT(*) FROM cronograma WHERE id_sala = :id_sala AND data_aula = :data_aula AND id_cliente = :id_cliente AND id_aula != :id_aula AND ((horario_inicio < :horario_fim AND horario_fim > :horario_inicio))";
-                $stmtVerificar = $conn->prepare($sqlVerificar);
-                $stmtVerificar->execute([':id_sala' => $aula['id_sala'], ':data_aula' => $dataStr, ':id_cliente' => $id_cliente, ':id_aula' => $aula['id_aula'], ':horario_inicio' => $aula['horario_inicio'], ':horario_fim' => $aula['horario_fim']]);
-                if ($stmtVerificar->fetchColumn() == 0) { $encontrouData = true; break; }
-                $dataAtual->modify('+1 day'); $tentativas++;
+
+        // Os dias marcados neste formulário indicam quais aulas originais serão afetadas.
+        // Sem seleção, todos os dias da semana entram no remanejamento.
+        if (!empty($dias_semana_selecionados)) {
+            $mapaDias = [
+                'segunda' => 1, 'terca' => 2, 'quarta' => 3,
+                'quinta' => 4, 'sexta' => 5, 'sabado' => 6, 'domingo' => 7
+            ];
+            $numerosDias = [];
+            foreach ($dias_semana_selecionados as $dia) {
+                if (isset($mapaDias[$dia])) {
+                    $numerosDias[] = $mapaDias[$dia];
+                }
             }
-            
+
+            if (!empty($numerosDias)) {
+                $placeholders = [];
+                foreach (array_values(array_unique($numerosDias)) as $i => $numeroDia) {
+                    $key = ":dia_semana_{$i}";
+                    $placeholders[] = $key;
+                    $params[$key] = $numeroDia;
+                }
+                $sqlBuscar .= " AND EXTRACT(ISODOW FROM c.data_aula)::INTEGER IN (" . implode(',', $placeholders) . ")";
+            }
+        }
+
+        $sqlBuscar .= " ORDER BY c.id_curso ASC, c.data_aula ASC, c.horario_inicio ASC, c.id_aula ASC";
+        $stmtBuscar = $conn->prepare($sqlBuscar);
+        $stmtBuscar->execute($params);
+        $aulas = $stmtBuscar->fetchAll(PDO::FETCH_ASSOC);
+
+        if (empty($aulas)) {
+            return [
+                'success' => true,
+                'aulas_atualizadas' => 0,
+                'aulas_aguardando' => 0,
+                'cursos_afetados' => [],
+                'message' => 'Nenhuma aula encontrada no período do recesso com os filtros selecionados.'
+            ];
+        }
+
+        $mapaDias = [
+            'segunda' => 1, 'terca' => 2, 'quarta' => 3,
+            'quinta' => 4, 'sexta' => 5, 'sabado' => 6, 'domingo' => 7
+        ];
+        $aulasAtualizadas = 0;
+        $aulasComErro = [];
+        $cursosAfetados = [];
+        $proximaDataPorCurso = [];
+        $diasRecessoPorCurso = [];
+
+        foreach ($aulas as $aula) {
+            $idCurso = $aula['id_curso'];
+
+            // O ponto de partida é o fim atual do cronograma deste curso.
+            // Assim, as aulas atingidas são acrescentadas depois das demais aulas,
+            // sem deslocar as aulas que já estavam agendadas fora do recesso.
+            if (!isset($proximaDataPorCurso[$idCurso])) {
+                $sqlUltimaData = "SELECT MAX(data_aula)
+                                  FROM cronograma
+                                  WHERE id_curso = :id_curso
+                                    AND id_cliente = :id_cliente
+                                    AND id_unidade = :id_unidade
+                                    AND status_aula NOT IN ('cancelada')";
+                $stmtUltimaData = $conn->prepare($sqlUltimaData);
+                $stmtUltimaData->execute([
+                    ':id_curso' => $idCurso,
+                    ':id_cliente' => $id_cliente,
+                    ':id_unidade' => $id_unidade
+                ]);
+                $ultimaData = $stmtUltimaData->fetchColumn();
+                $proximaDataPorCurso[$idCurso] = new DateTime($ultimaData ?: $data_fim);
+                $proximaDataPorCurso[$idCurso]->modify('+1 day');
+
+                $diasCurso = array_filter(array_map('trim', explode(',', (string)$aula['dias_semana'])));
+                $diasPermitidos = [];
+                foreach ($diasCurso as $dia) {
+                    if (isset($mapaDias[$dia])) {
+                        $diasPermitidos[] = $mapaDias[$dia];
+                    }
+                }
+
+                // Se o curso não tiver dias da semana configurados, conserva o dia
+                // da aula original como alternativa para não perder o remanejamento.
+                if (empty($diasPermitidos)) {
+                    $diasPermitidos[] = (int)(new DateTime($aula['data_aula']))->format('N');
+                }
+
+                $diasRecessoPorCurso[$idCurso] = buscarDiasRecesso($conn, $id_unidade, $id_cliente, $idCurso);
+            }
+
+            // Os dias de funcionamento são os do próprio curso, não os dias
+            // selecionados no formulário (que filtram somente as aulas atingidas).
+            $diasCurso = array_filter(array_map('trim', explode(',', (string)$aula['dias_semana'])));
+            $diasPermitidos = [];
+            foreach ($diasCurso as $dia) {
+                if (isset($mapaDias[$dia])) {
+                    $diasPermitidos[] = $mapaDias[$dia];
+                }
+            }
+            if (empty($diasPermitidos)) {
+                $diasPermitidos[] = (int)(new DateTime($aula['data_aula']))->format('N');
+            }
+
+            $dataCandidata = clone $proximaDataPorCurso[$idCurso];
+            $encontrouData = false;
+            $maxTentativas = 730;
+
+            for ($tentativa = 0; $tentativa < $maxTentativas; $tentativa++) {
+                $dataStr = $dataCandidata->format('Y-m-d');
+                $diaSemana = (int)$dataCandidata->format('N');
+
+                if (!in_array($diaSemana, $diasPermitidos, true)) {
+                    $dataCandidata->modify('+1 day');
+                    continue;
+                }
+
+                if (in_array($dataStr, $diasRecessoPorCurso[$idCurso], true)) {
+                    $dataCandidata->modify('+1 day');
+                    continue;
+                }
+
+                $sqlConflito = "SELECT COUNT(*)
+                                FROM cronograma
+                                WHERE id_cliente = :id_cliente
+                                  AND id_unidade = :id_unidade
+                                  AND id_sala = :id_sala
+                                  AND data_aula = CAST(:data_aula AS DATE)
+                                  AND id_aula <> :id_aula
+                                  AND status_aula NOT IN ('cancelada')
+                                  AND horario_inicio < :horario_fim
+                                  AND horario_fim > :horario_inicio";
+                $stmtConflito = $conn->prepare($sqlConflito);
+                $stmtConflito->execute([
+                    ':id_cliente' => $id_cliente,
+                    ':id_unidade' => $id_unidade,
+                    ':id_sala' => $aula['id_sala'],
+                    ':data_aula' => $dataStr,
+                    ':id_aula' => $aula['id_aula'],
+                    ':horario_inicio' => $aula['horario_inicio'],
+                    ':horario_fim' => $aula['horario_fim']
+                ]);
+
+                if ((int)$stmtConflito->fetchColumn() === 0) {
+                    $encontrouData = true;
+                    break;
+                }
+
+                $dataCandidata->modify('+1 day');
+            }
+
             if ($encontrouData) {
-                $novaData = $dataAtual->format('Y-m-d');
-                $sqlUpdate = "UPDATE cronograma SET data_aula = CAST(:nova_data AS DATE), observacao = COALESCE(observacao, '') || ' | Recesso em ' || :data_original::text || ' - Aula remanejada para ' || :nova_data::text WHERE id_aula = :id_aula AND id_cliente = :id_cliente";
+                $novaData = $dataCandidata->format('Y-m-d');
+                $sqlUpdate = "UPDATE cronograma
+                              SET data_aula = CAST(:nova_data AS DATE),
+                                  observacao = COALESCE(observacao, '') ||
+                                      ' | Recesso em ' || :data_original ||
+                                      ' - Aula remanejada para ' || :nova_data_obs
+                              WHERE id_aula = :id_aula
+                                AND id_curso = :id_curso
+                                AND id_cliente = :id_cliente
+                                AND id_unidade = :id_unidade";
                 $stmtUpdate = $conn->prepare($sqlUpdate);
-                $stmtUpdate->execute([':nova_data' => $novaData, ':data_original' => date('d/m/Y', strtotime($dataOriginal)), ':id_aula' => $aula['id_aula'], ':id_cliente' => $id_cliente]);
-                $aulasAtualizadas++;
-                if (!in_array($aula['id_curso'], $cursosAfetados)) { $cursosAfetados[] = $aula['id_curso']; }
+                $stmtUpdate->execute([
+                    ':nova_data' => $novaData,
+                    ':nova_data_obs' => $novaData,
+                    ':data_original' => date('d/m/Y', strtotime($aula['data_aula'])),
+                    ':id_aula' => $aula['id_aula'],
+                    ':id_curso' => $idCurso,
+                    ':id_cliente' => $id_cliente,
+                    ':id_unidade' => $id_unidade
+                ]);
+
+                if ($stmtUpdate->rowCount() > 0) {
+                    $aulasAtualizadas++;
+                    $cursosAfetados[$idCurso] = $idCurso;
+                    // A próxima aula deste curso será colocada depois desta data.
+                    $proximaDataPorCurso[$idCurso] = clone $dataCandidata;
+                    $proximaDataPorCurso[$idCurso]->modify('+1 day');
+                }
             } else {
-                $sqlUpdate = "UPDATE cronograma SET status_aula = 'aguardando_remarcacao', observacao = COALESCE(observacao, '') || ' | Recesso em ' || :data_original::text || ' - Aguardando remarcação' WHERE id_aula = :id_aula AND id_cliente = :id_cliente";
+                $sqlUpdate = "UPDATE cronograma
+                              SET status_aula = 'aguardando_remarcacao',
+                                  observacao = COALESCE(observacao, '') ||
+                                      ' | Recesso em ' || :data_original ||
+                                      ' - Aguardando remarcação'
+                              WHERE id_aula = :id_aula
+                                AND id_curso = :id_curso
+                                AND id_cliente = :id_cliente
+                                AND id_unidade = :id_unidade";
                 $stmtUpdate = $conn->prepare($sqlUpdate);
-                $stmtUpdate->execute([':data_original' => date('d/m/Y', strtotime($dataOriginal)), ':id_aula' => $aula['id_aula'], ':id_cliente' => $id_cliente]);
+                $stmtUpdate->execute([
+                    ':data_original' => date('d/m/Y', strtotime($aula['data_aula'])),
+                    ':id_aula' => $aula['id_aula'],
+                    ':id_curso' => $idCurso,
+                    ':id_cliente' => $id_cliente,
+                    ':id_unidade' => $id_unidade
+                ]);
                 $aulasComErro[] = $aula['id_aula'];
             }
         }
-        
-        foreach ($cursosAfetados as $id_curso) { recalcularDataFimCurso($conn, $id_curso, $id_cliente); }
-        
-        $mensagem = "$aulasAtualizadas aula(s) remanejadas com sucesso";
-        if (!empty($aulasComErro)) { $mensagem .= " e " . count($aulasComErro) . " aula(s) marcadas como 'Aguardando Remarcação' (não foi possível encontrar data disponível)"; }
-        
-        return ['success' => true, 'aulas_atualizadas' => $aulasAtualizadas, 'aulas_aguardando' => count($aulasComErro), 'cursos_afetados' => $cursosAfetados, 'message' => $mensagem];
-    } catch (PDOException $e) { return ['success' => false, 'message' => 'Erro ao remanejar aulas: ' . $e->getMessage()]; }
+
+        foreach ($cursosAfetados as $idCurso) {
+            recalcularDataFimCurso($conn, $idCurso, $id_cliente, $id_unidade);
+        }
+
+        $mensagem = $aulasAtualizadas . ' aula(s) remanejada(s) para o final do cronograma';
+        if (!empty($aulasComErro)) {
+            $mensagem .= ' e ' . count($aulasComErro) . ' aula(s) marcada(s) como aguardando remarcação';
+        }
+
+        return [
+            'success' => true,
+            'aulas_atualizadas' => $aulasAtualizadas,
+            'aulas_aguardando' => count($aulasComErro),
+            'cursos_afetados' => array_values($cursosAfetados),
+            'message' => $mensagem
+        ];
+    } catch (Throwable $e) {
+        return ['success' => false, 'message' => 'Erro ao remanejar aulas: ' . $e->getMessage()];
+    }
 }
 
-function recalcularDataFimCurso($conn, $id_curso, $id_cliente) {
+function recalcularDataFimCurso($conn, $id_curso, $id_cliente, $id_unidade) {
     try {
-        $sql = "SELECT MAX(data_aula) as ultima_data FROM cronograma WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND status_aula NOT IN ('cancelada')";
+        $sql = "SELECT MAX(data_aula) AS ultima_data
+                FROM cronograma
+                WHERE id_curso = :id_curso
+                  AND id_cliente = :id_cliente
+                  AND id_unidade = :id_unidade
+                  AND status_aula NOT IN ('cancelada')";
         $stmt = $conn->prepare($sql);
-        $stmt->execute([':id_curso' => $id_curso, ':id_cliente' => $id_cliente]);
+        $stmt->execute([
+            ':id_curso' => $id_curso,
+            ':id_cliente' => $id_cliente,
+            ':id_unidade' => $id_unidade
+        ]);
         $resultado = $stmt->fetch(PDO::FETCH_ASSOC);
+
         if ($resultado && $resultado['ultima_data']) {
-            $sqlUpdate = "UPDATE cursos SET data_fim_curso_calculada = :data_fim WHERE id_curso = :id_curso AND id_cliente = :id_cliente";
+            $sqlUpdate = "UPDATE cursos
+                          SET data_fim_curso_calculada = :data_fim
+                          WHERE id_curso = :id_curso
+                            AND id_cliente = :id_cliente
+                            AND id_unidade = :id_unidade";
             $stmtUpdate = $conn->prepare($sqlUpdate);
-            $stmtUpdate->execute([':data_fim' => $resultado['ultima_data'], ':id_curso' => $id_curso, ':id_cliente' => $id_cliente]);
-            return true;
+            $stmtUpdate->execute([
+                ':data_fim' => $resultado['ultima_data'],
+                ':id_curso' => $id_curso,
+                ':id_cliente' => $id_cliente,
+                ':id_unidade' => $id_unidade
+            ]);
         }
+
         return true;
-    } catch (PDOException $e) { return false; }
+    } catch (PDOException $e) {
+        return false;
+    }
 }
 
 // ============================================================
@@ -212,8 +431,9 @@ $mensagem_erro = '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $nome_recesso = trim($_POST['nome_recesso'] ?? '');
     $descricao = trim($_POST['descricao'] ?? '');
-    $tipo = $_POST['tipo'] ?? 'feriado';
-    $tipo_periodo = $_POST['tipo_periodo'] ?? 'unico';
+    $tiposRecessoPermitidos = ['feriado', 'recesso', 'ponto_facultativo', 'paralisacao'];
+    $tipo = in_array($_POST['tipo'] ?? 'feriado', $tiposRecessoPermitidos, true) ? $_POST['tipo'] : 'feriado';
+    $tipo_periodo = in_array($_POST['tipo_periodo'] ?? 'unico', ['unico', 'periodo'], true) ? $_POST['tipo_periodo'] : 'unico';
     $data_unica = $_POST['data_unica'] ?? '';
     $data_inicio = $_POST['data_inicio'] ?? '';
     $data_fim = $_POST['data_fim'] ?? '';
@@ -221,10 +441,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // TRAVA MULTI-TENANT: Força a unidade da sessão
     $id_unidade = $id_unidade_usuario;
     
-    $turnos = isset($_POST['turno_curso']) ? $_POST['turno_curso'] : [];
-    $tipos = isset($_POST['tipo_curso']) ? $_POST['tipo_curso'] : [];
-    $cursos_selecionados = isset($_POST['cursos']) ? $_POST['cursos'] : [];
-    $dias_semana = isset($_POST['dias_semana']) ? implode(',', $_POST['dias_semana']) : null;
+    $turnosPermitidos = ['manha', 'tarde', 'noite', 'integral'];
+    $tiposCursoPermitidos = ['curso_tecnico', 'curso_agil', 'pos_graduacao'];
+    $turnos = isset($_POST['turno_curso']) && is_array($_POST['turno_curso'])
+        ? array_values(array_intersect($turnosPermitidos, $_POST['turno_curso']))
+        : [];
+    $tipos = isset($_POST['tipo_curso']) && is_array($_POST['tipo_curso'])
+        ? array_values(array_intersect($tiposCursoPermitidos, $_POST['tipo_curso']))
+        : [];
+    $cursos_selecionados = isset($_POST['cursos']) && is_array($_POST['cursos'])
+        ? array_values(array_unique(array_filter($_POST['cursos'], 'ctype_digit')))
+        : [];
+    // Aceita somente cursos pertencentes à unidade e ao cliente da sessão.
+    $idsCursosDisponiveis = array_map('strval', array_column($cursos, 'id_curso'));
+    $cursos_selecionados = array_values(array_intersect(array_map('strval', $cursos_selecionados), $idsCursosDisponiveis));
+    $diasSemanaPermitidos = ['segunda', 'terca', 'quarta', 'quinta', 'sexta', 'sabado', 'domingo'];
+    $diasSemanaSelecionados = isset($_POST['dias_semana']) && is_array($_POST['dias_semana'])
+        ? array_values(array_intersect($diasSemanaPermitidos, $_POST['dias_semana']))
+        : [];
+    $dias_semana = !empty($diasSemanaSelecionados) ? implode(',', $diasSemanaSelecionados) : null;
     
     if (in_array('todos', $turnos)) $turnos = [];
     if (in_array('todos', $tipos)) $tipos = [];
@@ -238,6 +473,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (empty($nome_recesso)) $erros[] = 'Nome do recesso é obrigatório.';
     if (empty($data_inicio)) $erros[] = 'Data é obrigatória.';
     if (empty($data_fim)) $erros[] = 'Data de fim é obrigatória.';
+    if (!empty($data_inicio) && !empty($data_fim) && $data_fim < $data_inicio) $erros[] = 'A data de fim não pode ser anterior à data de início.';
+    if (empty($id_unidade_usuario) || $nomeUnidadeAtual === 'Unidade não definida') $erros[] = 'Não foi possível identificar uma unidade válida para registrar o recesso.';
+    foreach (['data_inicio' => $data_inicio, 'data_fim' => $data_fim] as $campoData => $valorData) {
+        $dataValidacao = DateTime::createFromFormat('Y-m-d', $valorData);
+        if ($dataValidacao === false || $dataValidacao->format('Y-m-d') !== $valorData) $erros[] = 'Informe datas válidas para o recesso.';
+    }
     
     if (empty($erros)) {
         try {
@@ -261,7 +502,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             
             $id_recesso = $conn->lastInsertId();
             
-            $resultadoEmpurrar = empurrarAulas($conn, $data_inicio, $data_fim, $id_unidade, $id_cliente, $turnos, $tipos, $cursos_selecionados);
+            $resultadoEmpurrar = empurrarAulas($conn, $data_inicio, $data_fim, $id_unidade, $id_cliente, $turnos, $tipos, $cursos_selecionados, $diasSemanaSelecionados);
             
             if ($resultadoEmpurrar['success']) {
                 $aulasAfetadas = $resultadoEmpurrar['aulas_atualizadas'] ?? 0;
@@ -272,7 +513,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             
             $cursosAfetados = array_unique($cursosAfetados);
-            foreach ($cursosAfetados as $id_curso) { recalcularDataFimCurso($conn, $id_curso, $id_cliente); }
+            foreach ($cursosAfetados as $id_curso) { recalcularDataFimCurso($conn, $id_curso, $id_cliente, $id_unidade); }
             
             try {
                 $sqlHistorico = "INSERT INTO historico_sistema (id_funcionario, tabela_afetada, id_registro_afetado, acao, dados_novos, ip_origem)
@@ -280,17 +521,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmtHistorico = $conn->prepare($sqlHistorico);
                 $stmtHistorico->execute([
                     ':id_funcionario' => getUsuarioId(), ':id_registro' => $id_recesso,
-                    ':dados' => json_encode(['nome' => $nome_recesso, 'tipo' => $tipo, 'data_inicio' => $data_inicio, 'data_fim' => $data_fim, 'id_unidade' => $id_unidade, 'cursos_afetados' => $cursos_selecionados, 'turnos' => $turnos, 'tipos_curso' => $tipos]),
+                    ':dados' => json_encode(['nome' => $nome_recesso, 'tipo' => $tipo, 'data_inicio' => $data_inicio, 'data_fim' => $data_fim, 'id_unidade' => $id_unidade, 'cursos_afetados' => $cursos_selecionados, 'turnos' => $turnos, 'tipos_curso' => $tipos, 'dias_semana' => $diasSemanaSelecionados]),
                     ':ip' => $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0'
                 ]);
             } catch (PDOException $e) {}
             
             $conn->commit();
             
-            $mensagem_sucesso = "✅ Recesso '{$nome_recesso}' registrado com sucesso!";
+            $mensagem_sucesso = "✅ Recesso '" . htmlspecialchars($nome_recesso, ENT_QUOTES, 'UTF-8') . "' registrado com sucesso!";
             if (!empty($cursos_selecionados)) {
                 $nomesCursos = [];
-                foreach ($cursos as $curso) { if (in_array($curso['id_curso'], $cursos_selecionados)) { $nomesCursos[] = $curso['numero_curso'] . ' - ' . $curso['nome_curso']; } }
+                foreach ($cursos as $curso) { if (in_array((string)$curso['id_curso'], $cursos_selecionados, true)) { $nomesCursos[] = htmlspecialchars($curso['numero_curso'] . ' - ' . $curso['nome_curso'], ENT_QUOTES, 'UTF-8'); } }
                 $mensagem_sucesso .= "<br>📚 <strong>Cursos afetados:</strong> " . implode(', ', $nomesCursos);
             } else { $mensagem_sucesso .= "<br>📚 <strong>Cursos afetados:</strong> Todos os cursos"; }
             
@@ -300,6 +541,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 foreach ($turnos as $t) { $turnosNomes[] = $turnosLabels[$t] ?? $t; }
                 $mensagem_sucesso .= "<br>🕐 <strong>Turnos afetados:</strong> " . implode(', ', $turnosNomes);
             } else { $mensagem_sucesso .= "<br>🕐 <strong>Turnos afetados:</strong> Todos os turnos"; }
+            
+            if (!empty($diasSemanaSelecionados)) {
+                $diasLabels = ['segunda' => 'Segunda', 'terca' => 'Terça', 'quarta' => 'Quarta', 'quinta' => 'Quinta', 'sexta' => 'Sexta', 'sabado' => 'Sábado', 'domingo' => 'Domingo'];
+                $diasNomes = array_map(function ($dia) use ($diasLabels) { return $diasLabels[$dia] ?? $dia; }, $diasSemanaSelecionados);
+                $mensagem_sucesso .= "<br>📆 <strong>Dias da semana considerados:</strong> " . implode(', ', $diasNomes);
+            } else {
+                $mensagem_sucesso .= "<br>📆 <strong>Dias da semana considerados:</strong> Todos os dias";
+            }
             
             if (!empty($tipos)) {
                 $tiposLabels = ['curso_tecnico' => 'Técnico', 'curso_agil' => 'Ágil', 'pos_graduacao' => 'Pós-graduação'];
@@ -458,8 +707,11 @@ $titulo = 'Registrar Recesso - Gerenciamento de Ambientes';
                 });
             });
             
-            const radioUnico = document.querySelector('.periodo-opcoes input[value="unico"]');
-            if (radioUnico) { radioUnico.checked = true; radioUnico.closest('label').classList.add('selecionado'); togglePeriodo(); }
+            const radioSelecionado = document.querySelector('.periodo-opcoes input[type="radio"]:checked');
+            if (radioSelecionado) {
+                radioSelecionado.closest('label').classList.add('selecionado');
+                togglePeriodo();
+            }
             
             document.querySelectorAll('.checkbox-grid-cursos input[type="checkbox"], .checkbox-grid-simples input[type="checkbox"]').forEach(function(checkbox) {
                 checkbox.addEventListener('change', function() {
@@ -517,7 +769,7 @@ $titulo = 'Registrar Recesso - Gerenciamento de Ambientes';
         <header class="page-header">
             <div>
                 <h1 class="page-title"><i class="fas fa-calendar-times"></i> Registrar Recesso</h1>
-                <p class="page-subtitle">Registre feriados, recessos ou paralisação de aulas</p>
+                <p class="page-subtitle">Registre feriados, recessos ou paralisação de aulas · Unidade: <strong><?php echo htmlspecialchars($nomeUnidadeAtual, ENT_QUOTES, 'UTF-8'); ?></strong></p>
             </div>
             <a href="listar_recesso.php" class="btn btn-secondary"><i class="fas fa-arrow-left"></i> Ver Recessos</a>
         </header>
@@ -536,8 +788,8 @@ $titulo = 'Registrar Recesso - Gerenciamento de Ambientes';
         <div class="card-panel">
             <div class="info-box success">
                 <p><i class="fas fa-check-circle" style="color: #28a745;"></i> <strong>O que acontece ao registrar um recesso?</strong></p>
-                <p>• Aulas já agendadas no período serão <strong>remanejadas</strong> para os próximos dias úteis</p>
-                <p>• Nenhuma aula será <strong>excluída</strong> do sistema</p>
+                <p>• Somente as aulas atingidas pelos filtros serão <strong>remanejadas para o final do cronograma</strong> de cada curso</p>
+                <p>• As demais aulas permanecerão nas datas originais e nenhuma aula será <strong>excluída</strong></p>
                 <p>• A data de fim dos cursos afetados será <strong>atualizada automaticamente</strong></p>
                 <p>• Novas aulas não serão agendadas em dias de recesso</p>
             </div>

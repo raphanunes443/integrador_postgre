@@ -1,6 +1,6 @@
 <?php
 // ============================================================
-// ARQUIVO: USUARIOS(ADM)/editar_usuarios.php (MULTI-TENANT)
+// ARQUIVO: USUARIOS(ADM)/editar_usuarios.php (PADRONIZADO)
 // FUNÇÃO: Editar usuário do sistema
 // ============================================================
 
@@ -9,13 +9,8 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 require_once __DIR__ . '/../conexao_banco.php';
-
-// 1. MIDDLEWARE DE VERIFICAÇÃO DE UNIDADE
 require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
 
-// ============================================================
-// 2. VERIFICAR LOGIN E PERMISSÃO
-// ============================================================
 if (!isLoggedIn()) {
     setMessage('error', 'Você precisa estar logado para acessar esta página.');
     redirect('../AUTENTIFICACAO_ACESSO/realizar_login.php');
@@ -28,7 +23,7 @@ if (!in_array($_SESSION['tipo_usuario'] ?? '', $tipos_permitidos)) {
 }
 
 // ============================================================
-// 3. VARIÁVEIS DO SISTEMA
+// VARIÁVEIS DO SISTEMA
 // ============================================================
 $id_cliente = getClienteId();
 $id_usuario_logado = getUsuarioId();
@@ -36,7 +31,18 @@ $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
 // ============================================================
-// 4. RECEBER ID DO USUÁRIO E BUSCAR DADOS
+// BUSCAR NOME DA UNIDADE ATUAL
+// ============================================================
+try {
+    $stmtUni = $conn->prepare("SELECT nome_unidade FROM unidades WHERE id_unidade = :id AND id_cliente = :id_cliente");
+    $stmtUni->execute([':id' => $id_unidade_usuario, ':id_cliente' => $id_cliente]);
+    $nomeUnidade = $stmtUni->fetchColumn() ?: 'Unidade não definida';
+} catch (PDOException $e) {
+    $nomeUnidade = 'Unidade não definida';
+}
+
+// ============================================================
+// RECEBER ID DO USUÁRIO E BUSCAR DADOS
 // ============================================================
 $id = (int)($_GET['id'] ?? 0);
 if ($id <= 0) {
@@ -55,12 +61,10 @@ try {
         redirect('listar_usuarios.php');
     }
 
-    // Buscar as unidades atuais desse usuário
     $stmtMinhasUnidades = $conn->prepare("SELECT id_unidade FROM usuarios_unidades WHERE id_usuario = :id_usuario");
     $stmtMinhasUnidades->execute([':id_usuario' => $id]);
     $unidades_do_usuario = $stmtMinhasUnidades->fetchAll(PDO::FETCH_COLUMN);
 
-    // Verificar permissão: gerente só pode editar se o usuário for da mesma unidade
     if ($tipo_usuario === 'gerente') {
         if (!in_array($id_unidade_usuario, $unidades_do_usuario)) {
             setMessage('error', 'Você não tem permissão para editar este usuário.');
@@ -68,7 +72,6 @@ try {
         }
     }
 
-    // Não permitir editar administradores (apenas admin pode editar admin)
     if ($usuario['tipo_usuario'] === 'admin_cliente' && $tipo_usuario !== 'admin_cliente') {
         setMessage('error', 'Apenas administradores podem editar outros administradores.');
         redirect('listar_usuarios.php');
@@ -80,7 +83,7 @@ try {
 }
 
 // ============================================================
-// 5. BUSCAR TODAS AS UNIDADES PARA O SELECT
+// BUSCAR TODAS AS UNIDADES PARA O SELECT
 // ============================================================
 try {
     $stmtUnidades = $conn->prepare("SELECT id_unidade, nome_unidade FROM unidades WHERE id_cliente = ? ORDER BY nome_unidade");
@@ -100,7 +103,7 @@ foreach ($unidades as $u) {
 }
 
 // ============================================================
-// 6. PROCESSAR AÇÕES (POST)
+// PROCESSAR AÇÕES (POST)
 // ============================================================
 $erro = '';
 $sucesso = '';
@@ -116,7 +119,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $telefone = trim($_POST['telefone'] ?? '');
         $telefone = preg_replace('/\D/', '', $telefone);
 
-        // TRAVA MULTI-TENANT: Gerente só salva a própria unidade (ignora POST)
         if ($tipo_usuario === 'gerente') {
             $unidades_selecionadas = [$id_unidade_usuario];
         } else {
@@ -137,7 +139,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ];
                 $tipo_usuario_db = $tipo_mapping[$cargo] ?? 'usuario';
 
-                // Verificar e-mail duplicado
                 $check = $conn->prepare("SELECT COUNT(*) FROM usuarios_sistema WHERE email_usuario = :email AND id_cliente = :id_cliente AND id_usuario != :id");
                 $check->execute([':email' => $email, ':id_cliente' => $id_cliente, ':id' => $id]);
                 
@@ -157,7 +158,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':email' => $email, ':telefone' => $telefone, ':id' => $id, ':id_cliente' => $id_cliente
                     ]);
 
-                    // Atualizar as unidades
                     $conn->prepare("DELETE FROM usuarios_unidades WHERE id_usuario = ?")->execute([$id]);
                     
                     $stmtVinculo = $conn->prepare("INSERT INTO usuarios_unidades (id_usuario, id_unidade) VALUES (:id_usuario, :id_unidade)");
@@ -172,7 +172,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $conn->commit();
                     $sucesso = 'Dados do usuário atualizados com sucesso!';
 
-                    // Recarregar dados
                     $stmtReload = $conn->prepare("SELECT * FROM usuarios_sistema WHERE id_usuario = :id");
                     $stmtReload->execute([':id' => $id]);
                     $usuario = $stmtReload->fetch(PDO::FETCH_ASSOC);
@@ -222,7 +221,12 @@ elseif ($message && $message['tipo'] === 'success') { $sucesso = $message['mensa
     <header class="page-header">
         <div>
             <h1 class="page-title"><i class="fas fa-user-edit"></i> Editar Usuário</h1>
-            <p class="page-subtitle">Edite as informações do usuário selecionado</p>
+            <p class="page-subtitle">
+                Edite as informações do usuário selecionado
+                <?php if (!empty($nomeUnidade)): ?>
+                    • <strong><?php echo htmlspecialchars($nomeUnidade); ?></strong>
+                <?php endif; ?>
+            </p>
         </div>
         <div style="font-size: 13px; color: #7a8aa0;">
             <i class="fas fa-building"></i> <?php echo htmlspecialchars($_SESSION['nome_cliente'] ?? ''); ?>
@@ -236,7 +240,6 @@ elseif ($message && $message['tipo'] === 'success') { $sucesso = $message['mensa
         <div class="alert alert-success"><i class="fas fa-check-circle"></i> <?php echo htmlspecialchars($sucesso); ?></div>
     <?php endif; ?>
 
-    <!-- INFORMAÇÕES DO USUÁRIO -->
     <div class="card-panel" style="margin-bottom: 20px;">
         <div style="display: flex; align-items: center; gap: 16px; margin-bottom: 16px; border-bottom: 2px solid #edf2f9; padding-bottom: 16px;">
             <i class="fas fa-user-circle" style="font-size: 48px; color: #0e1a2b; background: #f0f4fb; padding: 8px; border-radius: 50%;"></i>
@@ -303,7 +306,6 @@ elseif ($message && $message['tipo'] === 'success') { $sucesso = $message['mensa
         </div>
     </div>
 
-    <!-- FORMULÁRIO DE EDIÇÃO -->
     <div class="card-panel">
         <h3 style="margin-bottom: 16px; font-size: 16px; color: #0e1a2b;">
             <i class="fas fa-edit"></i> Editar Dados
@@ -359,7 +361,6 @@ elseif ($message && $message['tipo'] === 'success') { $sucesso = $message['mensa
                             <?php endforeach; ?>
                         </select>
                     <?php else: ?>
-                        <!-- TRAVA MULTI-TENANT PARA GERENTE: Unidade bloqueada -->
                         <input type="hidden" name="unidades[]" value="<?php echo $id_unidade_usuario; ?>">
                         <input type="text" value="<?php echo htmlspecialchars($nomeUnidadeAtual); ?>" disabled
                                style="background: #f0f4fb; color: #5a6a7e; padding: 8px 12px; border: 1px solid #e2e9f3; border-radius: 6px; width: 100%;">

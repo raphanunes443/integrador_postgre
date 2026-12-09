@@ -1,6 +1,6 @@
 <?php
 // ============================================================
-// ARQUIVO: USUARIOS(ADM)/listar_usuarios.php
+// ARQUIVO: USUARIOS(ADM)/listar_usuarios.php (PADRONIZADO)
 // FUNÇÃO: Listagem de usuários do sistema com múltiplas unidades
 // ============================================================
 
@@ -9,13 +9,8 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 require_once __DIR__ . '/../conexao_banco.php';
-
-// 1. MIDDLEWARE DE VERIFICAÇÃO DE UNIDADE
 require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
 
-// ============================================================
-// 2. VERIFICAR LOGIN E PERMISSÃO
-// ============================================================
 if (!isLoggedIn()) {
     setMessage('error', 'Você precisa estar logado para acessar esta página.');
     redirect('../AUTENTIFICACAO_ACESSO/realizar_login.php');
@@ -31,14 +26,25 @@ if (!in_array($tipo_usuario, $tipos_permitidos)) {
 }
 
 // ============================================================
-// 3. VARIÁVEIS DO SISTEMA
+// VARIÁVEIS DO SISTEMA
 // ============================================================
 $id_cliente = $_SESSION['id_cliente'] ?? 0;
 $id_usuario_logado = $_SESSION['id_usuario'] ?? 0;
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
 // ============================================================
-// 4. FILTROS E PAGINAÇÃO
+// BUSCAR O NOME DA UNIDADE ATUAL
+// ============================================================
+try {
+    $stmtNomeUni = $conn->prepare("SELECT nome_unidade FROM unidades WHERE id_unidade = :id AND id_cliente = :id_cliente");
+    $stmtNomeUni->execute([':id' => $id_unidade_usuario, ':id_cliente' => $id_cliente]);
+    $nomeUnidade = $stmtNomeUni->fetchColumn() ?: 'Unidade não definida';
+} catch (PDOException $e) {
+    $nomeUnidade = 'Unidade não definida';
+}
+
+// ============================================================
+// FILTROS E PAGINAÇÃO
 // ============================================================
 $busca = $_GET['busca'] ?? '';
 $statusFiltro = $_GET['status'] ?? '';
@@ -48,7 +54,7 @@ $limite = 5;
 $offset = ($pagina - 1) * $limite;
 
 // ============================================================
-// 5. BUSCAR CARGOS PARA FILTRO
+// BUSCAR CARGOS PARA FILTRO
 // ============================================================
 $cargos = [];
 try {
@@ -58,14 +64,13 @@ try {
 } catch (PDOException $e) {}
 
 // ============================================================
-// 6. CONSULTAR USUÁRIOS COM FILTROS E PAGINAÇÃO
+// CONSULTAR USUÁRIOS (TRAVADOS PELA UNIDADE DA SESSÃO)
 // ============================================================
 $usuarios = [];
 $totalRegistros = 0;
 $totalPaginas = 0;
 
 try {
-    // TRAVA MULTI-TENANT: Só busca usuários vinculados à unidade da sessão
     $sql = "SELECT 
                 u.id_usuario, 
                 u.nome_usuario, 
@@ -80,7 +85,7 @@ try {
             INNER JOIN usuarios_unidades uu ON u.id_usuario = uu.id_usuario
             INNER JOIN unidades uni ON uu.id_unidade = uni.id_unidade
             WHERE u.id_cliente = :id_cliente
-            AND uu.id_unidade = :id_unidade"; // TRAVA MULTI-TENANT
+            AND uu.id_unidade = :id_unidade";
             
     $params = [
         ':id_cliente' => $id_cliente,
@@ -104,23 +109,17 @@ try {
 
     $sql .= " GROUP BY u.id_usuario ORDER BY u.nome_usuario";
 
-    // Query de contagem
     $sqlCount = "SELECT COUNT(*) FROM (" . $sql . ") AS total";
     $stmtCount = $conn->prepare($sqlCount);
-    foreach ($params as $key => $value) {
-        $stmtCount->bindValue($key, $value);
-    }
+    foreach ($params as $key => $value) { $stmtCount->bindValue($key, $value); }
     $stmtCount->execute();
     $totalRegistros = (int)$stmtCount->fetchColumn();
     $totalPaginas = $totalRegistros > 0 ? ceil($totalRegistros / $limite) : 1;
 
-    // Query com paginação
     $sql .= " LIMIT :limite OFFSET :offset";
     $stmt = $conn->prepare($sql);
     
-    foreach ($params as $key => $value) {
-        $stmt->bindValue($key, $value);
-    }
+    foreach ($params as $key => $value) { $stmt->bindValue($key, $value); }
     $stmt->bindValue(':limite', $limite, PDO::PARAM_INT);
     $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
     $stmt->execute();
@@ -134,70 +133,37 @@ try {
 }
 
 // ============================================================
-// 7. FUNÇÕES AUXILIARES
+// FUNÇÕES AUXILIARES
 // ============================================================
 function getCargoLabel($cargo) {
-    $map = [
-        'admin_cliente' => 'Administrador',
-        'gerente' => 'Coordenador',
-        'usuario' => 'Professor',
-        'secretaria' => 'Secretaria',
-        'portaria' => 'Portaria'
-    ];
+    $map = ['admin_cliente' => 'Administrador', 'gerente' => 'Coordenador', 'usuario' => 'Professor', 'secretaria' => 'Secretaria', 'portaria' => 'Portaria'];
     return $map[$cargo] ?? ucfirst($cargo);
 }
-
 function getCargoBadgeClass($cargo) {
-    $map = [
-        'admin_cliente' => 'badge-danger',
-        'gerente' => 'badge-warning',
-        'usuario' => 'badge-primary',
-        'secretaria' => 'badge-secondary',
-        'portaria' => 'badge-secondary'
-    ];
+    $map = ['admin_cliente' => 'badge-danger', 'gerente' => 'badge-warning', 'usuario' => 'badge-primary', 'secretaria' => 'badge-secondary', 'portaria' => 'badge-secondary'];
     return $map[$cargo] ?? 'badge-secondary';
 }
-
 function getStatusBadgeClass($status) {
-    $map = [
-        'ativo' => 'badge-success',
-        'inativo' => 'badge-warning',
-        'bloqueado' => 'badge-danger'
-    ];
+    $map = ['ativo' => 'badge-success', 'inativo' => 'badge-warning', 'bloqueado' => 'badge-danger'];
     return $map[$status] ?? 'badge-secondary';
 }
-
 function getStatusIcon($status) {
-    $map = [
-        'ativo' => '<i class="fas fa-circle" style="font-size:8px;margin-right:4px;"></i> Ativo',
-        'inativo' => '<i class="fas fa-clock" style="margin-right:4px;"></i> Inativo',
-        'bloqueado' => '<i class="fas fa-lock" style="margin-right:4px;"></i> Bloqueado'
-    ];
+    $map = ['ativo' => '<i class="fas fa-circle" style="font-size:8px;margin-right:4px;"></i> Ativo', 'inativo' => '<i class="fas fa-clock" style="margin-right:4px;"></i> Inativo', 'bloqueado' => '<i class="fas fa-lock" style="margin-right:4px;"></i> Bloqueado'];
     return $map[$status] ?? $status;
 }
-
 function manterFiltros($pagina = null) {
     $params = $_GET;
-    if ($pagina !== null) {
-        $params['pagina'] = $pagina;
-    }
+    if ($pagina !== null) { $params['pagina'] = $pagina; }
     unset($params['excluir']);
     return '?' . http_build_query($params);
 }
 
-// ============================================================
-// 8. MENSAGENS DA SESSÃO
-// ============================================================
 $mensagem_sucesso = '';
 $mensagem_erro = '';
-
 $message = getMessage();
 if ($message) {
-    if ($message['tipo'] === 'success') {
-        $mensagem_sucesso = $message['mensagem'];
-    } elseif ($message['tipo'] === 'error') {
-        $mensagem_erro = $message['mensagem'];
-    }
+    if ($message['tipo'] === 'success') { $mensagem_sucesso = $message['mensagem']; }
+    elseif ($message['tipo'] === 'error') { $mensagem_erro = $message['mensagem']; }
 }
 
 $titulo = 'Listar Usuários - Gerenciamento de Ambientes';
@@ -211,7 +177,12 @@ $titulo = 'Listar Usuários - Gerenciamento de Ambientes';
     <header class="page-header">
         <div>
             <h1 class="page-title"><i class="fas fa-users"></i> Listar Usuários</h1>
-            <p class="page-subtitle">Gerencie os usuários cadastrados na sua unidade</p>
+            <p class="page-subtitle">
+                Gerencie os usuários cadastrados na sua unidade
+                <?php if (!empty($nomeUnidade)): ?>
+                    • <strong><?php echo htmlspecialchars($nomeUnidade); ?></strong>
+                <?php endif; ?>
+            </p>
         </div>
         <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
             <span style="font-size: 13px; color: #7a8aa0;">

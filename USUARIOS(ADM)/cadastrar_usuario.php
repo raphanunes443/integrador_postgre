@@ -1,6 +1,6 @@
 <?php
 // ============================================================
-// ARQUIVO: USUARIOS(ADM)/cadastrar_usuario.php (MODIFICADO PARA MULTI-TENANT)
+// ARQUIVO: USUARIOS(ADM)/cadastrar_usuario.php (PADRONIZADO)
 // FUNÇÃO: Cadastrar novo usuário
 // ============================================================
 
@@ -9,21 +9,13 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 require_once __DIR__ . '/../conexao_banco.php';
-
-// 1. MIDDLEWARE DE VERIFICAÇÃO DE UNIDADE
 require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
 
-// ============================================================
-// 2. VERIFICAR LOGIN
-// ============================================================
 if (!isLoggedIn()) {
     setMessage('error', 'Você precisa estar logado para acessar esta página.');
     redirect('../AUTENTIFICACAO_ACESSO/realizar_login.php');
 }
 
-// ============================================================
-// 3. VERIFICAR PERMISSÃO
-// ============================================================
 $tipos_permitidos = ['admin_cliente', 'gerente'];
 if (!in_array($_SESSION['tipo_usuario'] ?? '', $tipos_permitidos)) {
     setMessage('error', 'Acesso negado. Apenas administradores e coordenadores podem cadastrar usuários.');
@@ -31,23 +23,26 @@ if (!in_array($_SESSION['tipo_usuario'] ?? '', $tipos_permitidos)) {
 }
 
 // ============================================================
-// 4. VARIÁVEIS DO SISTEMA
+// VARIÁVEIS DO SISTEMA
 // ============================================================
 $id_cliente = getClienteId();
 $id_usuario_logado = getUsuarioId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
-// Nome da unidade atual
-$nomeUnidadeAtual = 'Unidade não definida';
+// ============================================================
+// BUSCAR NOME DA UNIDADE ATUAL
+// ============================================================
 try {
     $stmtUni = $conn->prepare("SELECT nome_unidade FROM unidades WHERE id_unidade = :id AND id_cliente = :id_cliente");
     $stmtUni->execute([':id' => $id_unidade_usuario, ':id_cliente' => $id_cliente]);
-    $nomeUnidadeAtual = $stmtUni->fetchColumn() ?: 'Unidade não definida';
-} catch (PDOException $e) {}
+    $nomeUnidade = $stmtUni->fetchColumn() ?: 'Unidade não definida';
+} catch (PDOException $e) {
+    $nomeUnidade = 'Unidade não definida';
+}
 
 // ============================================================
-// 5. BUSCAR UNIDADES PARA O SELECT (APENAS ADMIN - FILTRADAS POR CLIENTE)
+// BUSCAR UNIDADES PARA O SELECT (APENAS ADMIN)
 // ============================================================
 $unidades = [];
 if ($tipo_usuario === 'admin_cliente') {
@@ -61,7 +56,7 @@ if ($tipo_usuario === 'admin_cliente') {
 }
 
 // ============================================================
-// 6. PROCESSAR CADASTRO (POST)
+// PROCESSAR CADASTRO (POST)
 // ============================================================
 $erro = '';
 $sucesso = '';
@@ -78,14 +73,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     
     $unidades_selecionadas = [];
     if ($tipo_usuario === 'gerente') {
-        // Gerente só cadastra para a própria unidade
         $unidades_selecionadas = [$id_unidade_usuario];
     } else {
-        // Admin pode escolher várias
         $unidades_selecionadas = $_POST['unidades'] ?? [];
     }
 
-    // Validações
     if (empty($nome) || empty($email) || empty($tipo_usuario_novo) || empty($unidades_selecionadas)) {
         $erro = 'Preencha todos os campos obrigatórios (incluindo pelo menos uma unidade).';
     } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
@@ -96,13 +88,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $erro = 'Telefone inválido. Use o formato (99) 99999-9999';
     } else {
         try {
-            // Verificar se o e-mail já existe para este cliente
             $check = $conn->prepare("SELECT COUNT(*) FROM usuarios_sistema WHERE email_usuario = :email AND id_cliente = :id_cliente");
             $check->execute([':email' => $email, ':id_cliente' => $id_cliente]);
             if ($check->fetchColumn() > 0) {
                 $erro = 'Este e-mail já está cadastrado nesta organização.';
             } else {
-                // Verificar se TODAS as unidades selecionadas pertencem ao cliente
                 $unidades_validas = true;
                 foreach ($unidades_selecionadas as $id_unidade_sel) {
                     $checkUnidade = $conn->prepare("SELECT COUNT(*) FROM unidades WHERE id_unidade = :unidade AND id_cliente = :id_cliente");
@@ -139,17 +129,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $nome_cadastrado = $nome;
                     $email_cadastrado = $email;
 
-                    $sqlVinculo = "INSERT INTO usuarios_unidades (id_usuario, id_unidade) VALUES (:id_usuario, :id_unidade)";
-                    $stmtVinculo = $conn->prepare($sqlVinculo);
-                    
+                    $stmtVinculo = $conn->prepare("INSERT INTO usuarios_unidades (id_usuario, id_unidade) VALUES (:id_usuario, :id_unidade)");
                     foreach ($unidades_selecionadas as $id_unidade_sel) {
                         $stmtVinculo->execute([':id_usuario' => $idNovoUsuario, ':id_unidade' => $id_unidade_sel]);
                     }
 
                     try {
-                        $sqlHistorico = "INSERT INTO historico_sistema (id_funcionario, tabela_afetada, id_registro_afetado, acao, dados_novos, ip_origem, data_acao)
-                                         VALUES (:id_funcionario, 'usuarios_sistema', :id_registro, 'INSERT', :dados, :ip, NOW())";
-                        $stmtHistorico = $conn->prepare($sqlHistorico);
+                        $stmtHistorico = $conn->prepare("INSERT INTO historico_sistema (id_funcionario, tabela_afetada, id_registro_afetado, acao, dados_novos, ip_origem, data_acao) VALUES (:id_funcionario, 'usuarios_sistema', :id_registro, 'INSERT', :dados, :ip, NOW())");
                         $stmtHistorico->execute([
                             ':id_funcionario' => $id_usuario_logado, ':id_registro' => $idNovoUsuario,
                             ':dados' => json_encode(['usuario' => $nome, 'email' => $email, 'tipo' => $tipo_usuario_novo, 'unidades' => $unidades_selecionadas]),
@@ -185,7 +171,12 @@ $manter_valores = !empty($erro) && $_SERVER['REQUEST_METHOD'] === 'POST';
     <header class="page-header">
         <div>
             <h1 class="page-title"><i class="fas fa-user-plus"></i> Cadastrar Usuário</h1>
-            <p class="page-subtitle">Preencha os dados para cadastrar um novo usuário</p>
+            <p class="page-subtitle">
+                Preencha os dados para cadastrar um novo usuário
+                <?php if (!empty($nomeUnidade)): ?>
+                    • <strong><?php echo htmlspecialchars($nomeUnidade); ?></strong>
+                <?php endif; ?>
+            </p>
         </div>
         <div style="font-size: 13px; color: #7a8aa0;">
             <i class="fas fa-building"></i> <?php echo htmlspecialchars($_SESSION['nome_cliente'] ?? ''); ?>
@@ -301,10 +292,9 @@ $manter_valores = !empty($erro) && $_SERVER['REQUEST_METHOD'] === 'POST';
                         </div>
                         <small class="unidades-picker-hint"><i class="fas fa-info-circle" aria-hidden="true"></i> O administrador pode gerenciar múltiplas unidades.</small>
                     <?php else: ?>
-                        <!-- TRAVA MULTI-TENANT PARA GERENTE: Unidade bloqueada -->
                         <div style="padding: 10px 14px; background: #f0f4fb; border: 1px solid #e2e9f3; border-radius: 8px; color: #1a2639; font-size: 14px; display: flex; align-items: center; gap: 8px;">
                             <i class="fas fa-building" style="color: #1a73e8;"></i>
-                            <?php echo htmlspecialchars($nomeUnidadeAtual); ?>
+                            <?php echo htmlspecialchars($nomeUnidade); ?>
                         </div>
                         <input type="hidden" name="unidades[]" value="<?php echo $id_unidade_usuario; ?>">
                         <small style="color: #7a8aa0; font-size: 12px; display: block; margin-top: 4px;"><i class="fas fa-lock"></i> A unidade está travada de acordo com a seleção atual no menu.</small>

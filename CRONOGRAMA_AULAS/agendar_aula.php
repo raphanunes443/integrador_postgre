@@ -1,7 +1,7 @@
 <?php
 // ==========================================================
 // agendar_aula.php - Cadastro de Aulas (Múltiplas) com Sugestão de Salas
-// MODIFICADO PARA MULTI-TENANT
+// MODIFICADO PARA MULTI-TENANT E CORRIGIDO LIMITE DE GERAÇÃO
 // ==========================================================
 
 if (session_status() === PHP_SESSION_NONE) {
@@ -26,7 +26,7 @@ if (!in_array($_SESSION['tipo_usuario'] ?? '', $tipos_permitidos)) {
 }
 
 // ============================================================
-// VARIÁVEIS DO SISTEMA (NOVO)
+// VARIÁVEIS DO SISTEMA
 // ============================================================
 $id_cliente = getClienteId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
@@ -100,10 +100,9 @@ try {
 }
 
 // ============================================================
-// BUSCAR LISTAS PARA SELECTS (FILTRADAS POR CLIENTE E UNIDADE)
+// BUSCAR LISTAS PARA SELECTS
 // ============================================================
 try {
-    // Professores
     $sqlProfessores = "SELECT id_funcionario, nome_funcionario 
                        FROM funcionarios 
                        WHERE cargo_funcionario = 'professor' 
@@ -118,7 +117,6 @@ try {
     ]);
     $professores = $stmtProfessores->fetchAll(PDO::FETCH_ASSOC);
     
-    // Cursos (Filtrados por unidade da sessão)
     $sqlCursos = "SELECT 
                     c.id_curso,
                     c.numero_curso,
@@ -136,7 +134,7 @@ try {
                 LEFT JOIN cronograma cron ON c.id_curso = cron.id_curso AND cron.id_cliente = c.id_cliente AND cron.id_unidade = c.id_unidade
                 WHERE c.status_curso = 'ativo'
                 AND c.id_cliente = :id_cliente
-                AND c.id_unidade = :id_unidade"; // TRAVA MULTI-TENANT
+                AND c.id_unidade = :id_unidade";
     
     $sqlCursos .= " GROUP BY c.id_curso";
     $sqlCursos .= " HAVING SUM(CASE WHEN cron.status_aula != 'cancelada' THEN 1 ELSE 0 END) < c.dias_letivos 
@@ -189,7 +187,6 @@ try {
 // ============================================================
 // PROCESSAR FORMULÁRIO DE CADASTRO
 // ============================================================
-
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $id_curso = $_POST['id_curso'] ?? '';
     $id_professor = $_POST['id_professor'] ?? null;
@@ -200,10 +197,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $status_aula = $_POST['status_aula'] ?? 'agendada';
     $observacao = $_POST['observacao'] ?? '';
     
-    // TRAVA MULTI-TENANT: Força a unidade da sessão
     $id_unidade = $id_unidade_usuario;
     
-    // Validação básica
     $erros = [];
     if (empty($id_curso)) $erros[] = 'Curso é obrigatório.';
     if (empty($id_sala)) $erros[] = 'Sala é obrigatória.';
@@ -217,7 +212,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     
     if (empty($erros)) {
         try {
-            // Validar sala dentro do cliente e da unidade da sessão.
             $stmtSalaValida = $conn->prepare("SELECT id_sala FROM salas WHERE id_sala = :id_sala AND id_cliente = :id_cliente AND id_unidade = :id_unidade AND status_sala != 'inativa' LIMIT 1");
             $stmtSalaValida->execute([
                 ':id_sala' => $id_sala,
@@ -228,7 +222,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException('A sala selecionada não pertence à unidade atual ou está inativa.');
             }
 
-            // Professor é opcional; quando informado, deve pertencer ao cliente e ser da unidade ou compartilhado.
             if (!empty($id_professor)) {
                 $stmtProfessorValido = $conn->prepare("SELECT id_funcionario FROM funcionarios WHERE id_funcionario = :id_professor AND id_cliente = :id_cliente AND cargo_funcionario = 'professor' AND status_acesso = 'ativo' AND (id_unidade = :id_unidade OR id_unidade IS NULL) LIMIT 1");
                 $stmtProfessorValido->execute([
@@ -241,7 +234,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
 
-            // Verificar se o curso pertence à unidade atual
             $sqlCurso = "SELECT data_inicio_curso, data_fim_curso_calculada, dias_letivos, dias_semana, numero_curso, nome_curso
                          FROM cursos 
                          WHERE id_curso = :id_curso 
@@ -266,7 +258,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (empty($dataInicio)) {
                     $mensagem_erro = '❌ O curso não possui data de início definida.';
                 } else {
-                    // Verificar aulas existentes
                     $sqlVerificar = "SELECT COUNT(*) as total FROM cronograma WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
                     $stmtVerificar = $conn->prepare($sqlVerificar);
                     $stmtVerificar->execute([
@@ -279,10 +270,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if ($aulasExistentes >= $diasLetivos && $diasLetivos > 0) {
                         $mensagem_erro = '⚠️ Este curso já possui todas as aulas cadastradas (' . $diasLetivos . ' aulas).';
                     } else {
-                        // BUSCAR DIAS DE RECESSO
                         $diasRecesso = buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso);
                         
-                        // Preparar dias da semana permitidos
                         $diasSemanaArray = explode(',', $diasSemanaCurso);
                         $diasSemanaMap = [
                             'segunda' => 1, 'terca' => 2, 'quarta' => 3,
@@ -303,7 +292,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $datasGeradas = [];
                         $diasPuladosPorRecesso = [];
                         $totalDiasPercorridos = 0;
-                        $limiteSeguranca = 365;
+                        
+                        // CORREÇÃO: Aumentado para 730 dias (2 anos) para suportar cursos longos
+                        $limiteSeguranca = 730; 
                         
                         while ($contadorDias < $diasLetivos && $totalDiasPercorridos < $limiteSeguranca) {
                             $diaSemana = (int)$dataAtual->format('N');
@@ -328,7 +319,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         if (empty($datasGeradas)) {
                             $mensagem_erro = '❌ Nenhuma data letiva encontrada para o curso.';
                         } else {
-                            // VERIFICAR CONFLITOS
                             $conflitos = [];
                             $conflitosDetalhados = [];
                             
@@ -438,7 +428,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     
                                     $conn->commit();
                                     
-                                    // ATUALIZAR DATA DE FIM DO CURSO
                                     if ($ultimaData) {
                                         $sqlUpdateFim = "UPDATE cursos SET data_fim_curso_calculada = :data_fim WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
                                         $stmtUpdateFim = $conn->prepare($sqlUpdateFim);
@@ -450,7 +439,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                         ]);
                                     }
                                     
-                                    // MENSAGEM DE SUCESSO
                                     $mensagem = "✅ <strong>{$aulasInseridas} aulas</strong> cadastradas com sucesso para o curso " . 
                                                 "<strong>" . $curso['numero_curso'] . "</strong> - " . $curso['nome_curso'] .
                                                 " (<strong>" . count($datasGeradas) . "</strong> dias letivos)";
@@ -501,7 +489,6 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
     }
     
     try {
-        // Buscar dados do curso
         $sqlCurso = "SELECT data_inicio_curso, data_fim_curso_calculada, dias_letivos, dias_semana, id_unidade 
                      FROM cursos 
                      WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
@@ -518,10 +505,8 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
             exit;
         }
         
-        // BUSCAR DIAS DE RECESSO
         $diasRecesso = buscarDiasRecesso($conn, $curso['id_unidade'], $id_cliente, $id_curso);
         
-        // Preparar dias da semana
         $diasSemanaArray = explode(',', $curso['dias_semana']);
         $diasSemanaMap = [
             'segunda' => 1, 'terca' => 2, 'quarta' => 3,
@@ -536,13 +521,14 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
             }
         }
         
-        // Gerar datas com empurramento
         $dataAtual = new DateTime($curso['data_inicio_curso']);
         $diasLetivos = (int)$curso['dias_letivos'];
         $contadorDias = 0;
         $datasGeradas = [];
         $totalDiasPercorridos = 0;
-        $limiteSeguranca = 365;
+        
+        // CORREÇÃO: Aumentado para 730 dias (2 anos) também no AJAX
+        $limiteSeguranca = 730; 
         
         while ($contadorDias < $diasLetivos && $totalDiasPercorridos < $limiteSeguranca) {
             $diaSemana = (int)$dataAtual->format('N');
@@ -568,7 +554,6 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
             exit;
         }
         
-        // Buscar salas (TRAVA MULTI-TENANT)
         $sqlSalas = "SELECT 
                         id_sala, 
                         numero_sala, 

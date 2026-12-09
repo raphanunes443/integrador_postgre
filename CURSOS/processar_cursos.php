@@ -7,12 +7,7 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-// ============================================================
-// VERIFICAR PERMISSÃO (NOVO SISTEMA)
-// ============================================================
 require_once __DIR__ . '/../conexao_banco.php';
-
-// 1. MIDDLEWARE DE VERIFICAÇÃO DE UNIDADE
 require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
 
 if (!isLoggedIn()) {
@@ -26,9 +21,6 @@ if (!in_array($_SESSION['tipo_usuario'] ?? '', $tipos_permitidos)) {
     redirect('listar_cursos.php');
 }
 
-// ============================================================
-// VARIÁVEIS DO SISTEMA (NOVO)
-// ============================================================
 $id_cliente = getClienteId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
@@ -36,7 +28,7 @@ $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 $acao = $_POST['acao'] ?? $_GET['acao'] ?? '';
 
 // ============================================================
-// FUNÇÃO PARA BUSCAR DIAS DE RECESSO DA UNIDADE (MODIFICADA)
+// FUNÇÃO PARA BUSCAR DIAS DE RECESSO DA UNIDADE
 // ============================================================
 function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
     try {
@@ -57,9 +49,7 @@ function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
         }
         
         $stmt = $conn->prepare($sql);
-        foreach ($params as $key => $value) {
-            $stmt->bindValue($key, $value);
-        }
+        foreach ($params as $key => $value) { $stmt->bindValue($key, $value); }
         $stmt->execute();
         $recessos = $stmt->fetchAll(PDO::FETCH_ASSOC);
         
@@ -74,34 +64,22 @@ function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
                 $dataInicio->modify('+1 day');
             }
         }
-        
         return $diasRecesso;
-    } catch (PDOException $e) {
-        return [];
-    }
+    } catch (PDOException $e) { return []; }
 }
 
 // ============================================================
-// FUNÇÃO PARA CALCULAR DATA DE FIM (MODIFICADA)
+// FUNÇÃO PARA CALCULAR DATA DE FIM (CORRIGIDA)
 // ============================================================
 function calcularDataFim($conn, $data_inicio, $dias_letivos, $dias_semana, $id_unidade = null, $id_cliente = null, $turno = null, $id_curso = null) {
-    $diasSemanaMap = [
-        'segunda' => 1, 'terca' => 2, 'quarta' => 3,
-        'quinta' => 4, 'sexta' => 5, 'sabado' => 6, 'domingo' => 7
-    ];
-    
+    $diasSemanaMap = ['segunda' => 1, 'terca' => 2, 'quarta' => 3, 'quinta' => 4, 'sexta' => 5, 'sabado' => 6, 'domingo' => 7];
     $diasSemanaArray = explode(',', $dias_semana);
     $diasPermitidos = [];
     foreach ($diasSemanaArray as $dia) {
         $dia = trim($dia);
-        if (isset($diasSemanaMap[$dia])) {
-            $diasPermitidos[] = $diasSemanaMap[$dia];
-        }
+        if (isset($diasSemanaMap[$dia])) { $diasPermitidos[] = $diasSemanaMap[$dia]; }
     }
-    
-    if (empty($diasPermitidos)) {
-        return null;
-    }
+    if (empty($diasPermitidos)) return null;
     
     $diasRecesso = buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso);
     
@@ -110,17 +88,18 @@ function calcularDataFim($conn, $data_inicio, $dias_letivos, $dias_semana, $id_u
     $diasPulados = [];
     $ultimaData = null;
     
-    while ($diasContados < $dias_letivos) {
+    // CORREÇÃO: Aumentado para 730 dias (2 anos) para suportar cursos de longa duração
+    $limiteSeguranca = 730; 
+    $totalDiasPercorridos = 0;
+    
+    while ($diasContados < $dias_letivos && $totalDiasPercorridos < $limiteSeguranca) {
         $diaSemana = (int)$dataAtual->format('N');
         $dataStr = $dataAtual->format('Y-m-d');
         
         if (in_array($dataStr, $diasRecesso)) {
-            $diasPulados[] = [
-                'data' => $dataStr,
-                'nome' => 'Recesso',
-                'tipo' => 'recesso'
-            ];
+            $diasPulados[] = ['data' => $dataStr, 'nome' => 'Recesso', 'tipo' => 'recesso'];
             $dataAtual->modify('+1 day');
+            $totalDiasPercorridos++;
             continue;
         }
         
@@ -130,17 +109,11 @@ function calcularDataFim($conn, $data_inicio, $dias_letivos, $dias_semana, $id_u
         }
         
         $dataAtual->modify('+1 day');
+        $totalDiasPercorridos++;
     }
     
-    if (!$ultimaData) {
-        return null;
-    }
-    
-    return [
-        'data_fim' => $ultimaData->format('Y-m-d'),
-        'dias_pulados' => $diasPulados,
-        'total_pulados' => count($diasPulados)
-    ];
+    if (!$ultimaData) return null;
+    return ['data_fim' => $ultimaData->format('Y-m-d'), 'dias_pulados' => $diasPulados, 'total_pulados' => count($diasPulados)];
 }
 
 // ============================================================
@@ -172,7 +145,6 @@ try {
                 redirect('cadastrar_curso.php');
             }
             
-            // VERIFICAR DUPLICIDADE NA MESMA UNIDADE
             $sqlCheck = "SELECT id_curso FROM cursos WHERE numero_curso = :numero_curso AND id_unidade = :id_unidade AND id_cliente = :id_cliente";
             $stmtCheck = $conn->prepare($sqlCheck);
             $stmtCheck->execute([
@@ -186,7 +158,6 @@ try {
             }
             
             $dias_letivos = ceil($carga_horaria_curso / $horas_por_dia);
-            
             $resultado = calcularDataFim($conn, $data_inicio_curso, $dias_letivos, $dias_semana, $id_unidade, $id_cliente, $turno_curso, null);
             
             if ($resultado && isset($resultado['data_fim'])) {
@@ -199,37 +170,17 @@ try {
                 $total_pulados = 0;
             }
             
-            $sql = "INSERT INTO cursos (
-                        id_cliente,
-                        numero_curso, nome_curso, id_unidade, id_docente,
-                        carga_horaria_curso, horas_por_dia, tipo_sala_preferencial,
-                        data_inicio_curso, data_fim_curso_calculada, dias_letivos,
-                        turno_curso, dias_semana, tipo_curso, status_curso
-                    ) VALUES (
-                        :id_cliente,
-                        :numero_curso, :nome_curso, :id_unidade, :id_docente,
-                        :carga_horaria_curso, :horas_por_dia, :tipo_sala_preferencial,
-                        :data_inicio_curso, :data_fim_curso_calculada, :dias_letivos,
-                        :turno_curso, :dias_semana, :tipo_curso, :status_curso
-                    )";
+            $sql = "INSERT INTO cursos (id_cliente, numero_curso, nome_curso, id_unidade, id_docente, carga_horaria_curso, horas_por_dia, tipo_sala_preferencial, data_inicio_curso, data_fim_curso_calculada, dias_letivos, turno_curso, dias_semana, tipo_curso, status_curso)
+                    VALUES (:id_cliente, :numero_curso, :nome_curso, :id_unidade, :id_docente, :carga_horaria_curso, :horas_por_dia, :tipo_sala_preferencial, :data_inicio_curso, :data_fim_curso_calculada, :dias_letivos, :turno_curso, :dias_semana, :tipo_curso, :status_curso)";
             
             $stmt = $conn->prepare($sql);
             $stmt->execute([
-                ':id_cliente' => $id_cliente,
-                ':numero_curso' => $numero_curso,
-                ':nome_curso' => $nome_curso,
-                ':id_unidade' => $id_unidade,
-                ':id_docente' => $id_docente,
-                ':carga_horaria_curso' => $carga_horaria_curso,
-                ':horas_por_dia' => $horas_por_dia,
-                ':tipo_sala_preferencial' => $tipo_sala_preferencial,
-                ':data_inicio_curso' => $data_inicio_curso,
-                ':data_fim_curso_calculada' => $data_fim_curso_calculada,
-                ':dias_letivos' => $dias_letivos,
-                ':turno_curso' => $turno_curso,
-                ':dias_semana' => $dias_semana,
-                ':tipo_curso' => $tipo_curso,
-                ':status_curso' => $status_curso
+                ':id_cliente' => $id_cliente, ':numero_curso' => $numero_curso, ':nome_curso' => $nome_curso,
+                ':id_unidade' => $id_unidade, ':id_docente' => $id_docente, ':carga_horaria_curso' => $carga_horaria_curso,
+                ':horas_por_dia' => $horas_por_dia, ':tipo_sala_preferencial' => $tipo_sala_preferencial,
+                ':data_inicio_curso' => $data_inicio_curso, ':data_fim_curso_calculada' => $data_fim_curso_calculada,
+                ':dias_letivos' => $dias_letivos, ':turno_curso' => $turno_curso, ':dias_semana' => $dias_semana,
+                ':tipo_curso' => $tipo_curso, ':status_curso' => $status_curso
             ]);
             
             $id_curso = $conn->lastInsertId();
@@ -248,18 +199,13 @@ try {
                         ':id_curso' => $id_curso,
                         ':id_cliente' => $id_cliente
                     ]);
-                    
                     $data_fim_curso_calculada = $nova_data_fim;
                 }
             }
             
             $mensagem = '✅ Curso cadastrado com sucesso!';
-            if ($total_pulados > 0) {
-                $mensagem .= " <br>📅 <strong>{$total_pulados} dia(s)</strong> foram pulados por serem recessos/feriados.";
-            }
-            if ($data_fim_curso_calculada) {
-                $mensagem .= ' <br>📅 Data de fim: <strong>' . date('d/m/Y', strtotime($data_fim_curso_calculada)) . '</strong>';
-            }
+            if ($total_pulados > 0) { $mensagem .= " 📅{$total_pulados} dia(s) foram pulados por serem recessos/feriados."; }
+            if ($data_fim_curso_calculada) { $mensagem .= ' 📅 Data de fim: ' . date('d/m/Y', strtotime($data_fim_curso_calculada)) . ''; }
             
             setMessage('success', $mensagem);
             redirect('listar_cursos.php');
@@ -268,10 +214,7 @@ try {
             $id_curso = (int)($_POST['id'] ?? 0);
             $numero_curso = $_POST['numero_curso'] ?? '';
             $nome_curso = $_POST['nome_curso'] ?? '';
-            
-            // TRAVA MULTI-TENANT: Ignora o POST e usa a sessão
             $id_unidade = $id_unidade_usuario;
-            
             $id_docente = !empty($_POST['id_docente']) ? (int)$_POST['id_docente'] : null;
             $carga_horaria_curso = (int)($_POST['carga_horaria_curso'] ?? 0);
             $horas_por_dia = (int)($_POST['horas_por_dia'] ?? 4);
@@ -282,14 +225,9 @@ try {
             $tipo_curso = $_POST['tipo_curso'] ?? '';
             $status_curso = $_POST['status_curso'] ?? 'ativo';
             
-            // VERIFICAR SE O CURSO PERTENCE AO CLIENTE E À UNIDADE SELECIONADA
             $sqlVerificar = "SELECT id_unidade, id_cliente FROM cursos WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
             $stmtVerificar = $conn->prepare($sqlVerificar);
-            $stmtVerificar->execute([
-                ':id_curso' => $id_curso,
-                ':id_cliente' => $id_cliente,
-                ':id_unidade' => $id_unidade
-            ]);
+            $stmtVerificar->execute([':id_curso' => $id_curso, ':id_cliente' => $id_cliente, ':id_unidade' => $id_unidade]);
             $cursoExistente = $stmtVerificar->fetch(PDO::FETCH_ASSOC);
             
             if (!$cursoExistente) {
@@ -305,14 +243,11 @@ try {
                 redirect("editar_cursos.php?id=$id_curso");
             }
             
-            // VERIFICAR DUPLICIDADE NA MESMA UNIDADE
             $sqlCheck = "SELECT id_curso FROM cursos WHERE numero_curso = :numero_curso AND id_unidade = :id_unidade AND id_cliente = :id_cliente AND id_curso != :id_curso";
             $stmtCheck = $conn->prepare($sqlCheck);
             $stmtCheck->execute([
-                ':numero_curso' => $numero_curso,
-                ':id_unidade' => $id_unidade,
-                ':id_cliente' => $id_cliente,
-                ':id_curso' => $id_curso
+                ':numero_curso' => $numero_curso, ':id_unidade' => $id_unidade,
+                ':id_cliente' => $id_cliente, ':id_curso' => $id_curso
             ]);
             if ($stmtCheck->rowCount() > 0) {
                 setMessage('error', 'Já existe outro curso com este número nesta unidade. Por favor, utilize um número diferente.');
@@ -320,7 +255,6 @@ try {
             }
             
             $dias_letivos = ceil($carga_horaria_curso / $horas_por_dia);
-            
             $resultado = calcularDataFim($conn, $data_inicio_curso, $dias_letivos, $dias_semana, $id_unidade, $id_cliente, $turno_curso, $id_curso);
             
             if ($resultado && isset($resultado['data_fim'])) {
@@ -333,51 +267,23 @@ try {
                 $total_pulados = 0;
             }
             
-            $sql = "UPDATE cursos SET 
-                        numero_curso = :numero_curso,
-                        nome_curso = :nome_curso,
-                        id_unidade = :id_unidade,
-                        id_docente = :id_docente,
-                        carga_horaria_curso = :carga_horaria_curso,
-                        horas_por_dia = :horas_por_dia,
-                        tipo_sala_preferencial = :tipo_sala_preferencial,
-                        data_inicio_curso = :data_inicio_curso,
-                        data_fim_curso_calculada = :data_fim_curso_calculada,
-                        dias_letivos = :dias_letivos,
-                        turno_curso = :turno_curso,
-                        dias_semana = :dias_semana,
-                        tipo_curso = :tipo_curso,
-                        status_curso = :status_curso
+            $sql = "UPDATE cursos SET numero_curso = :numero_curso, nome_curso = :nome_curso, id_unidade = :id_unidade, id_docente = :id_docente, carga_horaria_curso = :carga_horaria_curso, horas_por_dia = :horas_por_dia, tipo_sala_preferencial = :tipo_sala_preferencial, data_inicio_curso = :data_inicio_curso, data_fim_curso_calculada = :data_fim_curso_calculada, dias_letivos = :dias_letivos, turno_curso = :turno_curso, dias_semana = :dias_semana, tipo_curso = :tipo_curso, status_curso = :status_curso
                     WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
             
             $stmt = $conn->prepare($sql);
             $stmt->execute([
-                ':numero_curso' => $numero_curso,
-                ':nome_curso' => $nome_curso,
-                ':id_unidade' => $id_unidade,
-                ':id_docente' => $id_docente,
-                ':carga_horaria_curso' => $carga_horaria_curso,
-                ':horas_por_dia' => $horas_por_dia,
-                ':tipo_sala_preferencial' => $tipo_sala_preferencial,
-                ':data_inicio_curso' => $data_inicio_curso,
-                ':data_fim_curso_calculada' => $data_fim_curso_calculada,
-                ':dias_letivos' => $dias_letivos,
-                ':turno_curso' => $turno_curso,
-                ':dias_semana' => $dias_semana,
-                ':tipo_curso' => $tipo_curso,
-                ':status_curso' => $status_curso,
-                ':id_curso' => $id_curso,
-                ':id_cliente' => $id_cliente,
-                ':id_unidade' => $id_unidade
+                ':numero_curso' => $numero_curso, ':nome_curso' => $nome_curso, ':id_unidade' => $id_unidade,
+                ':id_docente' => $id_docente, ':carga_horaria_curso' => $carga_horaria_curso,
+                ':horas_por_dia' => $horas_por_dia, ':tipo_sala_preferencial' => $tipo_sala_preferencial,
+                ':data_inicio_curso' => $data_inicio_curso, ':data_fim_curso_calculada' => $data_fim_curso_calculada,
+                ':dias_letivos' => $dias_letivos, ':turno_curso' => $turno_curso, ':dias_semana' => $dias_semana,
+                ':tipo_curso' => $tipo_curso, ':status_curso' => $status_curso,
+                ':id_curso' => $id_curso, ':id_cliente' => $id_cliente, ':id_unidade' => $id_unidade
             ]);
             
             $mensagem = '✅ Curso atualizado com sucesso!';
-            if ($total_pulados > 0) {
-                $mensagem .= " <br>📅 <strong>{$total_pulados} dia(s)</strong> foram pulados por serem recessos/feriados específicos deste curso.";
-            }
-            if ($data_fim_curso_calculada) {
-                $mensagem .= ' <br>📅 Nova data de fim: <strong>' . date('d/m/Y', strtotime($data_fim_curso_calculada)) . '</strong>';
-            }
+            if ($total_pulados > 0) { $mensagem .= " 📅 {$total_pulados} dia(s) foram pulados por serem recessos/feriados específicos deste curso."; }
+            if ($data_fim_curso_calculada) { $mensagem .= ' 📅 Nova data de fim: ' . date('d/m/Y', strtotime($data_fim_curso_calculada)) . ''; }
             setMessage('success', $mensagem);
             
             redirect('listar_cursos.php');
@@ -389,7 +295,6 @@ try {
     
 } catch (PDOException $e) {
     setMessage('error', 'Erro ao processar curso: ' . $e->getMessage());
-    
     if ($acao === 'editar' && isset($id_curso)) {
         redirect("editar_cursos.php?id=$id_curso");
     } else {

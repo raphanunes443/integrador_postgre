@@ -5,12 +5,10 @@
 // ============================================================
 
 require_once __DIR__ . '/../conexao_banco.php';
-
-// 1. MIDDLEWARE DE VERIFICAÇÃO DE UNIDADE
 require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
 
 // ============================================================
-// FUNÇÕES DE APOIO (MANTIDAS DO ORIGINAL)
+// FUNÇÕES DE APOIO
 // ============================================================
 function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
     try {
@@ -56,20 +54,30 @@ function calcularDataFim($conn, $data_inicio, $dias_letivos, $dias_semana, $id_u
     $diasPulados = [];
     $ultimaData = null;
     
-    while ($diasContados < $dias_letivos) {
+    // CORREÇÃO: Aumentado para 730 dias para suportar cursos longos
+    $limiteSeguranca = 730; 
+    $totalDiasPercorridos = 0;
+    
+    while ($diasContados < $dias_letivos && $totalDiasPercorridos < $limiteSeguranca) {
         $diaSemana = (int)$dataAtual->format('N');
         $dataStr = $dataAtual->format('Y-m-d');
+        
         if (in_array($dataStr, $diasRecesso)) {
             $diasPulados[] = ['data' => $dataStr, 'nome' => 'Recesso', 'tipo' => 'recesso'];
             $dataAtual->modify('+1 day');
+            $totalDiasPercorridos++;
             continue;
         }
+        
         if (in_array($diaSemana, $diasPermitidos)) {
             $diasContados++;
             $ultimaData = clone $dataAtual;
         }
+        
         $dataAtual->modify('+1 day');
+        $totalDiasPercorridos++;
     }
+    
     if (!$ultimaData) return null;
     return ['data_fim' => $ultimaData->format('Y-m-d'), 'dias_pulados' => $diasPulados, 'total_pulados' => count($diasPulados)];
 }
@@ -95,9 +103,6 @@ $id_cliente = getClienteId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
-// ============================================================
-// BUSCAR O NOME DA UNIDADE ATUAL (PARA EXIBIR NO SUBTÍTULO)
-// ============================================================
 try {
     $stmtNomeUni = $conn->prepare("SELECT nome_unidade FROM unidades WHERE id_unidade = :id AND id_cliente = :id_cliente");
     $stmtNomeUni->execute([':id' => $id_unidade_usuario, ':id_cliente' => $id_cliente]);
@@ -107,7 +112,7 @@ try {
 }
 
 // ============================================================
-// FUNÇÕES DE REMOÇÃO E RECÁLCULO (MANTIDAS DO ORIGINAL)
+// FUNÇÕES DE REMOÇÃO E RECÁLCULO
 // ============================================================
 function removerAulasDoCurso($conn, $id_curso, $id_cliente) {
     try {
@@ -153,7 +158,9 @@ function recalcularDataFimCurso($conn, $id_curso, $id_cliente) {
         
         $dataAtual = new DateTime($ultimaData);
         $diasAvancados = 0;
-        while ($diasAvancados < 30) {
+        
+        // CORREÇÃO: Aumentado o limite para 365 dias para garantir que encontre a próxima data válida
+        while ($diasAvancados < 365) {
             $dataAtual->modify('+1 day');
             $diasAvancados++;
             $diaSemana = (int)$dataAtual->format('N');
@@ -193,7 +200,6 @@ try {
         redirect('listar_cursos.php');
     }
 
-    // Buscar unidades (para o select do admin)
     if ($tipo_usuario === 'admin_cliente') {
         $stmt_unidades = $conn->prepare("SELECT id_unidade, nome_unidade FROM unidades WHERE id_cliente = ? ORDER BY nome_unidade ASC");
         $stmt_unidades->execute([$id_cliente]);
@@ -204,12 +210,10 @@ try {
         $unidades = $stmt_unidades->fetchAll();
     }
 
-    // Professores
     $stmt_docentes = $conn->prepare("SELECT id_funcionario, nome_funcionario FROM funcionarios WHERE cargo_funcionario = 'professor' AND id_cliente = :id_cliente ORDER BY nome_funcionario ASC");
     $stmt_docentes->execute([':id_cliente' => $id_cliente]);
     $docentes = $stmt_docentes->fetchAll();
 
-    // Tipos de Sala
     $stmt_tipos = $conn->prepare("SELECT DISTINCT tipo_sala_preferencial FROM cursos WHERE id_cliente = :id_cliente AND tipo_sala_preferencial IS NOT NULL AND tipo_sala_preferencial != '' ORDER BY tipo_sala_preferencial ASC");
     $stmt_tipos->execute([':id_cliente' => $id_cliente]);
     $tipos_cursos = $stmt_tipos->fetchAll(PDO::FETCH_COLUMN);
@@ -221,13 +225,11 @@ try {
     $tipos_sala = array_unique(array_merge($tipos_cursos, $tipos_salas));
     sort($tipos_sala);
 
-    // Contar aulas
     $stmtContar = $conn->prepare("SELECT COUNT(*) as total_aulas FROM cronograma WHERE id_curso = :id_curso AND id_cliente = :id_cliente");
     $stmtContar->execute([':id_curso' => $id, ':id_cliente' => $id_cliente]);
     $infoAulas = $stmtContar->fetch(PDO::FETCH_ASSOC);
     $totalAulas = $infoAulas['total_aulas'] ?? 0;
 
-    // PROCESSAR EDIÇÃO (POST)
     $mensagem_sucesso = '';
     $mensagem_erro = '';
 
@@ -390,7 +392,6 @@ $titulo = 'Editar Curso - Gerenciador de Salas';
 <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
 
 <style>
-    /* [MANTENHA TODO O SEU CSS AQUI - NÃO PRECISA MUDAR] */
     .select2-container--default .select2-selection--single { border: 1px solid #e2e9f3; border-radius: 8px; height: 42px; padding: 4px 8px; background: #fafcff; }
     .select2-container--default .select2-selection--single .select2-selection__rendered { line-height: 32px; color: #1a2639; }
     .select2-container--default .select2-selection--single .select2-selection__arrow { height: 40px; }
@@ -523,7 +524,6 @@ $titulo = 'Editar Curso - Gerenciador de Salas';
                 <input type="text" name="nome_curso" id="nome_curso" value="<?php echo htmlspecialchars($curso['nome_curso']); ?>" required>
             </div>
 
-            <!-- UNIDADE TRAVADA -->
             <div class="form-group">
                 <label for="id_unidade"><i class="fas fa-building"></i> Unidade *</label>
                 <div class="unidade-bloqueada">

@@ -3,21 +3,16 @@
 // ARQUIVO: RECESSOS/listar_recesso.php
 // FUNÇÃO: Listar recessos registrados com detalhes
 // MODIFICADO PARA MULTI-TENANT
+// PLANO B: contagem de aulas + detecção de aulas remanejadas
 // ============================================================
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-// ============================================================
-// CONEXÃO E MIDDLEWARE
-// ============================================================
 require_once __DIR__ . '/../conexao_banco.php';
 require_once __DIR__ . '/../INCLUDES/verifica_unidade.php';
 
-// ============================================================
-// VERIFICAR LOGIN E PERMISSÕES
-// ============================================================
 if (!isLoggedIn()) {
     setMessage('error', 'Você precisa estar logado para acessar esta página.');
     redirect('../AUTENTIFICACAO_ACESSO/realizar_login.php');
@@ -30,9 +25,6 @@ if (!in_array($_SESSION['tipo_usuario'] ?? '', $tipos_permitidos, true)) {
     redirect('../AUTENTIFICACAO_ACESSO/dashboard.php');
 }
 
-// ============================================================
-// VARIÁVEIS DO SISTEMA
-// ============================================================
 $id_cliente = getClienteId();
 $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
@@ -41,9 +33,6 @@ $recessos = [];
 $erro = null;
 $nome_unidade_atual = 'Unidade não identificada';
 
-// ============================================================
-// VALIDAR UNIDADE DA SESSÃO E BUSCAR SEU NOME
-// ============================================================
 try {
     if (empty($id_unidade_usuario)) {
         throw new RuntimeException('Nenhuma unidade foi selecionada para esta sessão.');
@@ -65,9 +54,102 @@ try {
     $erro = 'Erro ao identificar a unidade: ' . $e->getMessage();
 }
 
-// ============================================================
-// BUSCAR RECESSOS DA UNIDADE ATUAL
-// ============================================================
+function formatarTurno($turno) {
+    $turnos = ['manha' => '☀️ Manhã', 'tarde' => '🌤️ Tarde', 'noite' => '🌙 Noite', 'integral' => '🔄 Integral'];
+    return $turnos[$turno] ?? $turno;
+}
+
+function formatarTipoCurso($tipo) {
+    $tipos = ['curso_tecnico' => '📘 Técnico', 'curso_agil' => '📗 Ágil', 'pos_graduacao' => '📕 Pós-graduação'];
+    return $tipos[$tipo] ?? $tipo;
+}
+
+/**
+ * Analisa o impacto do recesso no curso.
+ * Retorna: [ id_curso => ['aulas_afetadas' => X, 'impacto' => 'remarcada'|'afetada'|'nenhuma'] ]
+ */
+function analisarImpactoRecesso(
+    PDO $conn,
+    int $id_cliente,
+    int $id_unidade,
+    array $cursos,
+    string $dataInicio,
+    string $dataFim,
+    ?string $diasSemana,
+    ?string $turnos
+): array {
+    if (empty($cursos)) return [];
+
+    $idsCursos = array_map(fn($c) => (int) $c['id_curso'], $cursos);
+    $phCursos = implode(',', array_fill(0, count($idsCursos), '?'));
+    
+    $resultado = [];
+
+    // 1. Contagem tradicional (aulas que caem no dia do recesso)
+    $sqlAfetadas = "SELECT id_curso, COUNT(*) AS total
+                    FROM cronograma
+                    WHERE id_cliente = ? AND id_unidade = ? AND id_curso IN ($phCursos)
+                      AND data_aula BETWEEN ? AND ?
+                      AND status_aula NOT IN ('cancelada','remarcada','aguardando_remarcacao')";
+    $paramsAfetadas = array_merge([$id_cliente, $id_unidade], $idsCursos, [$dataInicio, $dataFim]);
+    
+    if (!empty($turnos)) {
+        $listaTurnos = array_values(array_filter(array_map('trim', explode(',', $turnos))));
+        if (!empty($listaTurnos)) {
+            $phTurnos = implode(',', array_fill(0, count($listaTurnos), '?'));
+            $sqlAfetadas .= " AND turno IN ($phTurnos)";
+            foreach ($listaTurnos as $t) $paramsAfetadas[] = $t;
+        }
+    }
+    
+    $sqlAfetadas .= " GROUP BY id_curso";
+    $stmtAfetadas = $conn->prepare($sqlAfetadas);
+    $stmtAfetadas->execute($paramsAfetadas);
+    $contagemAfetadas = $stmtAfetadas->fetchAll(PDO::FETCH_KEY_PAIR);
+
+    // 2. Verificar se o curso foi "esticado" (recesso caiu no meio do curso)
+    foreach ($cursos as $curso) {
+        $idCurso = (int) $curso['id_curso'];
+        $totalAfetadas = (int) ($contagemAfetadas[$idCurso] ?? 0);
+
+        if ($totalAfetadas > 0) {
+            $resultado[$idCurso] = ['aulas_afetadas' => $totalAfetadas, 'impacto' => 'afetada'];
+            continue;
+        }
+
+        // Se não tem aulas afetadas, verifica se o recesso colidiu com o período do curso
+        // Busca a data mínima e máxima das aulas deste curso
+        $stmtPeriodo = $conn->prepare("SELECT MIN(data_aula) as inicio, MAX(data_aula) as fim FROM cronograma WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade");
+        $stmtPeriodo->execute([':id_curso' => $idCurso, ':id_cliente' => $id_cliente, ':id_unidade' => $id_unidade]);
+        $periodo = $stmtPeriodo->fetch(PDO::FETCH_ASSOC);
+
+        if ($periodo && $periodo['inicio'] && $periodo['fim']) {
+            // O recesso colide se: o recesso começou antes do curso terminar E o recesso terminou depois do curso começar
+            $colide = ($dataInicio <= $periodo['fim'] && $dataFim >= $periodo['inicio']);
+            
+            if ($colide) {
+                // Verifica se há aulas após o recesso (indício de que as aulas foram empurradas)
+                $stmtApos = $conn->prepare("SELECT COUNT(*) FROM cronograma WHERE id_curso = :id_curso AND data_aula > :data_fim AND id_cliente = :id_cliente AND id_unidade = :id_unidade");
+                $stmtApos->execute([':id_curso' => $idCurso, ':data_fim' => $dataFim, ':id_cliente' => $id_cliente, ':id_unidade' => $id_unidade]);
+                $aulasApos = (int) $stmtApos->fetchColumn();
+
+                if ($aulasApos > 0) {
+                    // O curso foi empurrado!
+                    $resultado[$idCurso] = ['aulas_afetadas' => 0, 'impacto' => 'remarcada'];
+                } else {
+                    $resultado[$idCurso] = ['aulas_afetadas' => 0, 'impacto' => 'nenhuma'];
+                }
+            } else {
+                $resultado[$idCurso] = ['aulas_afetadas' => 0, 'impacto' => 'nenhuma'];
+            }
+        } else {
+            $resultado[$idCurso] = ['aulas_afetadas' => 0, 'impacto' => 'nenhuma'];
+        }
+    }
+
+    return $resultado;
+}
+
 if (!$erro) {
     try {
         $sql = "
@@ -83,31 +165,75 @@ if (!$erro) {
         $stmt->execute([':id_cliente' => $id_cliente, ':id_unidade' => $id_unidade_usuario]);
         $recessos = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-        // BUSCAR CURSOS AFETADOS POR CADA RECESSO
         foreach ($recessos as &$recesso) {
             $recesso['cursos_afetados'] = [];
+            $cursos = [];
 
             if (!empty($recesso['id_cursos'])) {
-                $ids = array_filter(array_map('trim', explode(',', $recesso['id_cursos'])), function ($id) {
-                    return $id !== '' && ctype_digit($id);
-                });
+                $ids = array_filter(
+                    array_map('trim', explode(',', $recesso['id_cursos'])),
+                    fn($id) => $id !== '' && ctype_digit($id)
+                );
                 $ids = array_values(array_unique($ids));
 
                 if (!empty($ids)) {
                     $placeholders = implode(',', array_fill(0, count($ids), '?'));
-                    $sqlCursos = "SELECT id_curso, numero_curso, nome_curso, turno_curso, tipo_curso FROM cursos WHERE id_curso IN ($placeholders) AND id_cliente = ? AND id_unidade = ? ORDER BY numero_curso";
+                    $sqlCursos = "SELECT id_curso, numero_curso, nome_curso, turno_curso, tipo_curso
+                                  FROM cursos
+                                  WHERE id_curso IN ($placeholders)
+                                    AND id_cliente = ?
+                                    AND id_unidade = ?
+                                  ORDER BY numero_curso";
                     $stmtCursos = $conn->prepare($sqlCursos);
-                    $paramsCursos = array_merge($ids, [$id_cliente, $id_unidade_usuario]);
-                    $stmtCursos->execute($paramsCursos);
-                    $recesso['cursos_afetados'] = $stmtCursos->fetchAll(PDO::FETCH_ASSOC);
+                    $stmtCursos->execute(array_merge($ids, [$id_cliente, $id_unidade_usuario]));
+                    $cursos = $stmtCursos->fetchAll(PDO::FETCH_ASSOC);
                 }
             } else {
-                // Recesso aplicável a todos os cursos da unidade atual.
-                $sqlCursosTodos = "SELECT id_curso, numero_curso, nome_curso, turno_curso, tipo_curso FROM cursos WHERE id_cliente = :id_cliente AND id_unidade = :id_unidade AND status_curso = 'ativo' ORDER BY numero_curso";
-                $stmtCursosTodos = $conn->prepare($sqlCursosTodos);
-                $stmtCursosTodos->execute([':id_cliente' => $id_cliente, ':id_unidade' => $id_unidade_usuario]);
-                $recesso['cursos_afetados'] = $stmtCursosTodos->fetchAll(PDO::FETCH_ASSOC);
+                $stmtCursosTodos = $conn->prepare(
+                    "SELECT id_curso, numero_curso, nome_curso, turno_curso, tipo_curso
+                     FROM cursos
+                     WHERE id_cliente = :id_cliente
+                       AND id_unidade = :id_unidade
+                       AND status_curso = 'ativo'
+                     ORDER BY numero_curso"
+                );
+                $stmtCursosTodos->execute([
+                    ':id_cliente' => $id_cliente,
+                    ':id_unidade' => $id_unidade_usuario,
+                ]);
+                $cursos = $stmtCursosTodos->fetchAll(PDO::FETCH_ASSOC);
             }
+
+            if (empty($cursos)) {
+                continue;
+            }
+
+            // Analisa o impacto (aulas afetadas ou remanejadas)
+            $impactos = analisarImpactoRecesso(
+                $conn,
+                (int) $id_cliente,
+                (int) $id_unidade_usuario,
+                $cursos,
+                $recesso['data_inicio'],
+                $recesso['data_fim'],
+                $recesso['dias_semana'] ?? null,
+                $recesso['turno_curso'] ?? null
+            );
+
+            // Mantém cursos que tiveram QUALQUER impacto (afetados ou remarcados)
+            $cursosFiltrados = [];
+            foreach ($cursos as $curso) {
+                $idCurso = (int) $curso['id_curso'];
+                $info = $impactos[$idCurso] ?? ['aulas_afetadas' => 0, 'impacto' => 'nenhuma'];
+
+                if ($info['impacto'] !== 'nenhuma') {
+                    $curso['total_aulas_afetadas'] = $info['aulas_afetadas'];
+                    $curso['status_impacto'] = $info['impacto'];
+                    $cursosFiltrados[] = $curso;
+                }
+            }
+
+            $recesso['cursos_afetados'] = $cursosFiltrados;
         }
         unset($recesso);
 
@@ -115,19 +241,6 @@ if (!$erro) {
         $recessos = [];
         $erro = 'Erro ao carregar recessos: ' . $e->getMessage();
     }
-}
-
-// ============================================================
-// FUNÇÕES AUXILIARES
-// ============================================================
-function formatarTurno($turno) {
-    $turnos = ['manha' => '☀️ Manhã', 'tarde' => '🌤️ Tarde', 'noite' => '🌙 Noite', 'integral' => '🔄 Integral'];
-    return $turnos[$turno] ?? $turno;
-}
-
-function formatarTipoCurso($tipo) {
-    $tipos = ['curso_tecnico' => '📘 Técnico', 'curso_agil' => '📗 Ágil', 'pos_graduacao' => '📕 Pós-graduação'];
-    return $tipos[$tipo] ?? $tipo;
 }
 
 $titulo = 'Listar Recessos - Gerenciamento de Ambientes';
@@ -152,8 +265,6 @@ $message = getMessage();
         .page-title i { color: #1a73e8; margin-right: 10px; }
         .page-subtitle { font-size: 14px; color: #7a8aa0; margin-top: 4px; }
         .btn { padding: 9px 20px; border-radius: 60px; border: none; font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; transition: all 0.2s; text-decoration: none; }
-        .btn-secondary { background: #e2e9f3; color: #1a2639; border: 1px solid #d8e0ec; }
-        .btn-secondary:hover { background: #d0dbe8; }
         .btn-primary { background: #1a73e8; color: #ffffff; border: none; box-shadow: 0 6px 16px -4px rgba(26, 115, 232, 0.35); }
         .btn-primary:hover { background: #1557b0; transform: scale(1.02); }
 
@@ -162,20 +273,17 @@ $message = getMessage();
         .table-scroll::-webkit-scrollbar { width: 10px; height: 10px; }
         .table-scroll::-webkit-scrollbar-track { background: #f0f4fb; border-radius: 8px; }
         .table-scroll::-webkit-scrollbar-thumb { background: #c1c9d6; border-radius: 8px; }
-        .table-scroll::-webkit-scrollbar-thumb:hover { background: #a8b2c4; }
         
         .table-header { display: flex; justify-content: space-between; align-items: center; padding: 16px 22px; border-bottom: 1px solid #f0f4fb; flex-wrap: wrap; gap: 10px; flex-shrink: 0; background: #ffffff; }
         .table-header h3 { font-size: 15px; font-weight: 600; color: #0e1a2b; }
         .table-header h3 i { color: #1a73e8; margin-right: 6px; }
 
-        /* MELHORIAS NA TABELA */
         .table-recessos { width: 100%; border-collapse: collapse; font-size: 13px; background: #ffffff; min-width: 1200px; }
         .table-recessos thead { background: #f9fbfe; border-bottom: 2px solid #eef3fa; position: sticky; top: 0; z-index: 10; }
         .table-recessos th { text-align: left; padding: 12px 16px; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.3px; color: #5a6a7e; background: #f9fbfe; white-space: nowrap; border-bottom: 2px solid #e2e9f3; }
         .table-recessos td { padding: 14px 16px; border-bottom: 1px solid #f0f4fc; color: #1a2639; font-size: 13px; vertical-align: middle; }
         .table-recessos tbody tr:hover { background: #f8faff; }
 
-        /* BADGES GERAIS */
         .badge { display: inline-block; padding: 4px 12px; border-radius: 60px; font-size: 12px; font-weight: 600; white-space: nowrap; }
         .badge-feriado { background: #ffebee; color: #b71c1c; }
         .badge-recesso { background: #fff3e0; color: #e37400; }
@@ -184,7 +292,6 @@ $message = getMessage();
         .badge-active { background: #e6f7e9; color: #1e8546; }
         .badge-inactive { background: #f5f5f5; color: #616161; }
 
-        /* NOVOS BADGES PARA LISTAS (TURNOS E TIPOS) */
         .badge-list { display: flex; flex-wrap: wrap; gap: 4px; }
         .badge-tag { display: inline-block; padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; white-space: nowrap; }
         
@@ -197,10 +304,11 @@ $message = getMessage();
         .tag-tipo-agil { background: #e8f5e9; color: #1b5e20; }
         .tag-tipo-pos { background: #f3e5f5; color: #6a1b9a; }
 
-        /* CURSOS */
-        .cursos-container { display: flex; flex-wrap: wrap; gap: 6px; max-width: 350px; }
-        .curso-tag { display: inline-flex; align-items: center; background: #f8faff; border: 1px solid #e2e9f3; border-radius: 8px; padding: 4px 10px; font-size: 12px; color: #1a2639; white-space: nowrap; }
-        .curso-tag i { color: #1a73e8; margin-right: 6px; }
+        .cursos-container { display: flex; flex-direction: column; gap: 6px; max-width: 380px; }
+        
+        .curso-tag { display: flex; align-items: center; justify-content: space-between; background: #f8faff; border: 1px solid #e2e9f3; border-radius: 8px; padding: 6px 10px; font-size: 12px; color: #1a2639; }
+        .curso-tag-esq { display: flex; align-items: center; gap: 6px; }
+        .curso-tag-esq i { color: #1a73e8; }
         
         .info-detalhe { font-size: 12px; color: #5a6a7e; margin-top: 4px; line-height: 1.4; }
         .info-detalhe i { color: #1a73e8; margin-right: 4px; }
@@ -211,6 +319,32 @@ $message = getMessage();
         .alert { padding: 12px 16px; border-radius: 8px; margin-bottom: 20px; }
         .alert-danger { background: #ffebee; color: #b71c1c; border-left: 4px solid #dc3545; }
         .alert-success { background: #e6f7e9; color: #1e8546; border-left: 4px solid #28a745; }
+
+        .aulas-count {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            font-size: 11px;
+            font-weight: 600;
+            padding: 2px 8px;
+            border-radius: 10px;
+        }
+        .aulas-count-ok { background:#e6f7e9; color:#1e8546; }
+        .aulas-count-remarcada { background:#fff3cd; color:#856404; border: 1px solid #ffeeba; }
+
+        .aviso-sem-aulas {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 12px;
+            color: #7a8aa0;
+            font-style: italic;
+            background: #f5f8fd;
+            border: 1px dashed #d8e0ec;
+            padding: 4px 10px;
+            border-radius: 8px;
+        }
+        .aviso-sem-aulas i { color: #1a73e8; }
 
         @media (max-width: 640px) {
             .main { padding: 16px; }
@@ -230,7 +364,6 @@ $message = getMessage();
                 <h1 class="page-title">
                     <i class="fas fa-calendar-times"></i> Recessos
                 </h1>
-
                 <p class="page-subtitle">
                     Visualize todos os recessos registrados com seus detalhes
                     • <strong><?php echo htmlspecialchars($nome_unidade_atual); ?></strong>
@@ -283,7 +416,7 @@ $message = getMessage();
                                 <th style="min-width: 120px;">Unidade</th>
                                 <th style="min-width: 150px;">Turno</th>
                                 <th style="min-width: 150px;">Tipo Curso</th>
-                                <th style="min-width: 250px;">Cursos Afetados</th>
+                                <th style="min-width: 300px;">Cursos Impactados</th>
                                 <th style="min-width: 80px;">Status</th>
                             </tr>
                         </thead>
@@ -296,11 +429,8 @@ $message = getMessage();
                                 $tipoLabel = ['feriado' => 'Feriado', 'recesso' => 'Recesso', 'ponto_facultativo' => 'Ponto Facultativo', 'paralisacao' => 'Paralisação'][$r['tipo']] ?? $r['tipo'];
 
                                 $cursosAfetados = $r['cursos_afetados'] ?? [];
-                                $totalCursos = count($cursosAfetados);
-                                $apenasUmCurso = $totalCursos === 1;
                             ?>
                                 <tr>
-                                    <!-- NOME -->
                                     <td>
                                         <strong><?php echo htmlspecialchars($r['nome_recesso']); ?></strong>
                                         <?php if (!empty($r['descricao'])): ?>
@@ -310,12 +440,10 @@ $message = getMessage();
                                         <?php endif; ?>
                                     </td>
 
-                                    <!-- TIPO -->
                                     <td>
                                         <span class="badge <?php echo htmlspecialchars($tipoClass); ?>"><?php echo htmlspecialchars($tipoLabel); ?></span>
                                     </td>
 
-                                    <!-- PERÍODO -->
                                     <td>
                                         <div>
                                             <i class="fas fa-calendar-alt" style="color: #1a73e8;"></i>
@@ -332,10 +460,8 @@ $message = getMessage();
                                         <?php endif; ?>
                                     </td>
 
-                                    <!-- UNIDADE -->
                                     <td><?php echo htmlspecialchars($r['nome_unidade'] ?? 'Todas as unidades'); ?></td>
 
-                                    <!-- TURNOS (TRATANDO LISTA) -->
                                     <td>
                                         <?php if (!empty($r['turno_curso'])): ?>
                                             <div class="badge-list">
@@ -352,7 +478,6 @@ $message = getMessage();
                                         <?php endif; ?>
                                     </td>
 
-                                    <!-- TIPOS DE CURSO (TRATANDO LISTA) -->
                                     <td>
                                         <?php if (!empty($r['tipo_curso'])): ?>
                                             <div class="badge-list">
@@ -360,7 +485,6 @@ $message = getMessage();
                                                 $tiposArr = explode(',', $r['tipo_curso']);
                                                 foreach ($tiposArr as $tc) {
                                                     $tc = trim($tc);
-                                                    // Ajustando a classe para o CSS
                                                     $classeTipo = str_replace('curso_', '', $tc);
                                                     $classeTipo = str_replace('pos_graduacao', 'pos', $classeTipo);
                                                     echo '<span class="badge-tag tag-tipo-' . $classeTipo . '">' . formatarTipoCurso($tc) . '</span>';
@@ -372,28 +496,39 @@ $message = getMessage();
                                         <?php endif; ?>
                                     </td>
 
-                                    <!-- CURSOS AFETADOS -->
                                     <td>
-                                        <?php if ($apenasUmCurso): ?>
-                                            <div class="curso-tag">
-                                                <i class="fas fa-graduation-cap"></i>
-                                                <strong><?php echo htmlspecialchars($cursosAfetados[0]['numero_curso']); ?></strong> - <?php echo htmlspecialchars($cursosAfetados[0]['nome_curso']); ?>
-                                            </div>
-                                        <?php elseif (!empty($cursosAfetados)): ?>
+                                        <?php if (!empty($cursosAfetados)): ?>
                                             <div class="cursos-container">
-                                                <?php foreach ($cursosAfetados as $curso): ?>
-                                                    <span class="curso-tag" title="<?php echo htmlspecialchars($curso['nome_curso']); ?>">
-                                                        <i class="fas fa-graduation-cap"></i>
-                                                        <?php echo htmlspecialchars($curso['numero_curso']); ?>
-                                                    </span>
+                                                <?php foreach ($cursosAfetados as $curso):
+                                                    $totalAulas = (int)($curso['total_aulas_afetadas'] ?? 0);
+                                                    $isRemarcada = ($curso['status_impacto'] ?? '') === 'remarcada';
+                                                ?>
+                                                    <div class="curso-tag" title="<?php echo htmlspecialchars($curso['nome_curso']); ?>">
+                                                        <div class="curso-tag-esq">
+                                                            <i class="fas fa-graduation-cap"></i>
+                                                            <strong><?php echo htmlspecialchars($curso['numero_curso']); ?></strong>
+                                                            <span style="color:#5a6a7e;"> - <?php echo htmlspecialchars($curso['nome_curso']); ?></span>
+                                                        </div>
+                                                        
+                                                        <?php if ($isRemarcada): ?>
+                                                            <span class="aulas-count aulas-count-remarcada" title="As aulas caíram no recesso e foram empurradas para frente">
+                                                                <i class="fas fa-arrows-alt-h"></i> Aulas remanejadas
+                                                            </span>
+                                                        <?php else: ?>
+                                                            <span class="aulas-count aulas-count-ok">
+                                                                <i class="fas fa-book-open"></i> <?php echo $totalAulas; ?> aula<?php echo $totalAulas > 1 ? 's' : ''; ?>
+                                                            </span>
+                                                        <?php endif; ?>
+                                                    </div>
                                                 <?php endforeach; ?>
                                             </div>
                                         <?php else: ?>
-                                            <span style="color: #7a8aa0; font-size: 12px; font-style: italic;">Nenhum curso ativo encontrado</span>
+                                            <span class="aviso-sem-aulas">
+                                                <i class="fas fa-info-circle"></i> Nenhum impacto detectado neste período
+                                            </span>
                                         <?php endif; ?>
                                     </td>
 
-                                    <!-- STATUS -->
                                     <td>
                                         <span class="badge <?php echo htmlspecialchars($statusClass); ?>"><?php echo htmlspecialchars($statusLabel); ?></span>
                                     </td>

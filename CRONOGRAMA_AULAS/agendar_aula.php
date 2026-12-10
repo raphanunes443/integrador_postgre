@@ -2,6 +2,7 @@
 // ==========================================================
 // agendar_aula.php - Cadastro de Aulas (Múltiplas) com Sugestão de Salas
 // MODIFICADO PARA MULTI-TENANT E CORRIGIDO LIMITE DE GERAÇÃO
+// CORRIGIDO: Validação de recesso agora é feita no PHP (à prova de falhas)
 // ==========================================================
 
 if (session_status() === PHP_SESSION_NONE) {
@@ -33,47 +34,53 @@ $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
 // ============================================================
-// FUNÇÃO PARA BUSCAR DIAS DE RECESSO DA UNIDADE
+// FUNÇÃO PARA BUSCAR DIAS DE RECESSO DA UNIDADE (CORRIGIDA)
 // ============================================================
 function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
     try {
+        // Busca todos os recessos ativos da unidade e do cliente (e os globais)
         $sql = "SELECT data_inicio, data_fim, id_cursos 
                 FROM recessos 
-                WHERE id_unidade = :id_unidade 
+                WHERE (id_unidade = :id_unidade OR id_unidade IS NULL) 
                 AND id_cliente = :id_cliente
                 AND ativo = 1";
         
-        $params = [
+        $stmt = $conn->prepare($sql);
+        $stmt->execute([
             ':id_unidade' => $id_unidade,
             ':id_cliente' => $id_cliente
-        ];
-        
-        if ($id_curso) {
-            $sql .= " AND (id_cursos IS NULL OR CAST(:id_curso AS TEXT) = ANY(string_to_array(id_cursos, ',')))";
-            $params[':id_curso'] = $id_curso;
-        }
-        
-        $stmt = $conn->prepare($sql);
-        foreach ($params as $key => $value) {
-            $stmt->bindValue($key, $value);
-        }
-        $stmt->execute();
+        ]);
         $recessos = $stmt->fetchAll(PDO::FETCH_ASSOC);
         
         $diasRecesso = [];
+        
         foreach ($recessos as $recesso) {
+            // Se o recesso for para cursos específicos, precisamos verificar se este curso está na lista
+            if ($id_curso && !empty($recesso['id_cursos'])) {
+                // Transforma "104, 105" em um array ['104', '105'] e limpa os espaços
+                $cursosPermitidos = array_map('trim', explode(',', $recesso['id_cursos']));
+                
+                // Se o curso atual NÃO estiver na lista, ignoramos esse recesso e passamos para o próximo
+                if (!in_array((string)$id_curso, $cursosPermitidos, true)) {
+                    continue;
+                }
+            }
+            
+            // Se chegou até aqui, o recesso se aplica a este curso (ou é global)
             $dataInicio = new DateTime($recesso['data_inicio']);
             $dataFim = new DateTime($recesso['data_fim']);
             $dataFim->modify('+1 day');
             
+            // Adiciona todos os dias do período no array
             while ($dataInicio < $dataFim) {
                 $diasRecesso[] = $dataInicio->format('Y-m-d');
                 $dataInicio->modify('+1 day');
             }
         }
         
-        return $diasRecesso;
+        return array_unique($diasRecesso); // Remove duplicatas, se houver
     } catch (PDOException $e) {
+        error_log("Erro ao buscar recessos: " . $e->getMessage());
         return [];
     }
 }
@@ -293,7 +300,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $diasPuladosPorRecesso = [];
                         $totalDiasPercorridos = 0;
                         
-                        // CORREÇÃO: Aumentado para 730 dias (2 anos) para suportar cursos longos
                         $limiteSeguranca = 730; 
                         
                         while ($contadorDias < $diasLetivos && $totalDiasPercorridos < $limiteSeguranca) {
@@ -527,7 +533,6 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
         $datasGeradas = [];
         $totalDiasPercorridos = 0;
         
-        // CORREÇÃO: Aumentado para 730 dias (2 anos) também no AJAX
         $limiteSeguranca = 730; 
         
         while ($contadorDias < $diasLetivos && $totalDiasPercorridos < $limiteSeguranca) {
@@ -690,7 +695,6 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
     <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
     
     <style>
-        /* [TODO O CSS MANTIDO] */
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Inter', sans-serif; background: #f0f4fb; display: flex; height: 100vh; overflow: hidden; }
         .main { flex: 1; padding: 28px 36px 20px; overflow-y: auto; display: flex; flex-direction: column; min-height: 0; }
@@ -1002,7 +1006,6 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                         </small>
                     </div>
                     <div class="form-group">
-                        <!-- Espaço vazio -->
                     </div>
                 </div>
 

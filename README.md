@@ -131,7 +131,7 @@ Carlos Wilson
 Orientador: Prof. Cleiton de Jesus Pereira
 Instituição: Faculdade Senac Belo Horizonte
 
-Acesse no navegador: http://localhost/nome-da-pasta/
+Acesse no navegador: http://localhost/integrador_postgre/index.html
 
 🔑 Acesso ao Sistema
 Para facilitar os testes e a avaliação do projeto, disponibilizamos abaixo as credenciais padrão de acesso:

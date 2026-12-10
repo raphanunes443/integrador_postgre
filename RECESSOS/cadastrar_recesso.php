@@ -148,8 +148,6 @@ function empurrarAulas(
             $sqlBuscar .= " AND c.id_curso IN (" . implode(',', $placeholders) . ")";
         }
 
-        // Os dias marcados neste formulário indicam quais aulas originais serão afetadas.
-        // Sem seleção, todos os dias da semana entram no remanejamento.
         if (!empty($dias_semana_selecionados)) {
             $mapaDias = [
                 'segunda' => 1, 'terca' => 2, 'quarta' => 3,
@@ -201,9 +199,6 @@ function empurrarAulas(
         foreach ($aulas as $aula) {
             $idCurso = $aula['id_curso'];
 
-            // O ponto de partida é o fim atual do cronograma deste curso.
-            // Assim, as aulas atingidas são acrescentadas depois das demais aulas,
-            // sem deslocar as aulas que já estavam agendadas fora do recesso.
             if (!isset($proximaDataPorCurso[$idCurso])) {
                 $sqlUltimaData = "SELECT MAX(data_aula)
                                   FROM cronograma
@@ -229,8 +224,6 @@ function empurrarAulas(
                     }
                 }
 
-                // Se o curso não tiver dias da semana configurados, conserva o dia
-                // da aula original como alternativa para não perder o remanejamento.
                 if (empty($diasPermitidos)) {
                     $diasPermitidos[] = (int)(new DateTime($aula['data_aula']))->format('N');
                 }
@@ -238,8 +231,6 @@ function empurrarAulas(
                 $diasRecessoPorCurso[$idCurso] = buscarDiasRecesso($conn, $id_unidade, $id_cliente, $idCurso);
             }
 
-            // Os dias de funcionamento são os do próprio curso, não os dias
-            // selecionados no formulário (que filtram somente as aulas atingidas).
             $diasCurso = array_filter(array_map('trim', explode(',', (string)$aula['dias_semana'])));
             $diasPermitidos = [];
             foreach ($diasCurso as $dia) {
@@ -323,7 +314,6 @@ function empurrarAulas(
                 if ($stmtUpdate->rowCount() > 0) {
                     $aulasAtualizadas++;
                     $cursosAfetados[$idCurso] = $idCurso;
-                    // A próxima aula deste curso será colocada depois desta data.
                     $proximaDataPorCurso[$idCurso] = clone $dataCandidata;
                     $proximaDataPorCurso[$idCurso]->modify('+1 day');
                 }
@@ -528,38 +518,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             
             $conn->commit();
             
-            $mensagem_sucesso = "✅ Recesso '" . htmlspecialchars($nome_recesso, ENT_QUOTES, 'UTF-8') . "' registrado com sucesso!";
+            // Mensagem de sucesso formatada para o novo CSS
+            $mensagem_sucesso = '<div class="alert-content">';
+            $mensagem_sucesso .= '<div><strong>✅ Recesso \'' . htmlspecialchars($nome_recesso, ENT_QUOTES, 'UTF-8') . '\' registrado com sucesso!</strong></div>';
+            $mensagem_sucesso .= '<div class="alert-item">';
+            
             if (!empty($cursos_selecionados)) {
                 $nomesCursos = [];
                 foreach ($cursos as $curso) { if (in_array((string)$curso['id_curso'], $cursos_selecionados, true)) { $nomesCursos[] = htmlspecialchars($curso['numero_curso'] . ' - ' . $curso['nome_curso'], ENT_QUOTES, 'UTF-8'); } }
-                $mensagem_sucesso .= "<br>📚 <strong>Cursos afetados:</strong> " . implode(', ', $nomesCursos);
-            } else { $mensagem_sucesso .= "<br>📚 <strong>Cursos afetados:</strong> Todos os cursos"; }
+                $mensagem_sucesso .= "<div>📚 <strong>Cursos afetados:</strong> " . implode(', ', $nomesCursos) . "</div>";
+            } else { $mensagem_sucesso .= "<div>📚 <strong>Cursos afetados:</strong> Todos os cursos</div>"; }
             
             if (!empty($turnos)) {
                 $turnosLabels = ['manha' => 'Manhã', 'tarde' => 'Tarde', 'noite' => 'Noite', 'integral' => 'Integral'];
                 $turnosNomes = [];
                 foreach ($turnos as $t) { $turnosNomes[] = $turnosLabels[$t] ?? $t; }
-                $mensagem_sucesso .= "<br>🕐 <strong>Turnos afetados:</strong> " . implode(', ', $turnosNomes);
-            } else { $mensagem_sucesso .= "<br>🕐 <strong>Turnos afetados:</strong> Todos os turnos"; }
+                $mensagem_sucesso .= "<div>🕐 <strong>Turnos afetados:</strong> " . implode(', ', $turnosNomes) . "</div>";
+            } else { $mensagem_sucesso .= "<div>🕐 <strong>Turnos afetados:</strong> Todos os turnos</div>"; }
             
             if (!empty($diasSemanaSelecionados)) {
                 $diasLabels = ['segunda' => 'Segunda', 'terca' => 'Terça', 'quarta' => 'Quarta', 'quinta' => 'Quinta', 'sexta' => 'Sexta', 'sabado' => 'Sábado', 'domingo' => 'Domingo'];
                 $diasNomes = array_map(function ($dia) use ($diasLabels) { return $diasLabels[$dia] ?? $dia; }, $diasSemanaSelecionados);
-                $mensagem_sucesso .= "<br>📆 <strong>Dias da semana considerados:</strong> " . implode(', ', $diasNomes);
+                $mensagem_sucesso .= "<div>📆 <strong>Dias da semana considerados:</strong> " . implode(', ', $diasNomes) . "</div>";
             } else {
-                $mensagem_sucesso .= "<br>📆 <strong>Dias da semana considerados:</strong> Todos os dias";
+                $mensagem_sucesso .= "<div>📆 <strong>Dias da semana considerados:</strong> Todos os dias</div>";
             }
             
             if (!empty($tipos)) {
                 $tiposLabels = ['curso_tecnico' => 'Técnico', 'curso_agil' => 'Ágil', 'pos_graduacao' => 'Pós-graduação'];
                 $tiposNomes = [];
                 foreach ($tipos as $t) { $tiposNomes[] = $tiposLabels[$t] ?? $t; }
-                $mensagem_sucesso .= "<br>📖 <strong>Tipos de curso afetados:</strong> " . implode(', ', $tiposNomes);
-            } else { $mensagem_sucesso .= "<br>📖 <strong>Tipos de curso afetados:</strong> Todos os tipos"; }
+                $mensagem_sucesso .= "<div>📖 <strong>Tipos de curso afetados:</strong> " . implode(', ', $tiposNomes) . "</div>";
+            } else { $mensagem_sucesso .= "<div>📖 <strong>Tipos de curso afetados:</strong> Todos os tipos</div>"; }
             
-            if ($aulasAfetadas > 0) { $mensagem_sucesso .= "<br>📅 <strong>{$aulasAfetadas} aula(s)</strong> foram <strong>remanejadas</strong>."; }
-            if ($aulasAguardando > 0) { $mensagem_sucesso .= "<br>⏳ <strong>{$aulasAguardando} aula(s)</strong> foram marcadas como <strong>'Aguardando Remarcação'</strong>."; }
-            if ($aulasAfetadas == 0 && $aulasAguardando == 0) { $mensagem_sucesso .= "<br>📝 Nenhuma aula foi afetada pelo recesso com os filtros selecionados."; }
+            if ($aulasAfetadas > 0) { $mensagem_sucesso .= "<div>📅 <strong>{$aulasAfetadas} aula(s)</strong> foram <strong>remanejadas</strong>.</div>"; }
+            if ($aulasAguardando > 0) { $mensagem_sucesso .= "<div>⏳ <strong>{$aulasAguardando} aula(s)</strong> foram marcadas como <strong>'Aguardando Remarcação'</strong>.</div>"; }
+            if ($aulasAfetadas == 0 && $aulasAguardando == 0) { $mensagem_sucesso .= "<div>📝 Nenhuma aula foi afetada pelo recesso com os filtros selecionados.</div>"; }
+            
+            $mensagem_sucesso .= '</div></div>';
             
         } catch (Exception $e) {
             if (isset($conn) && $conn->inTransaction()) $conn->rollBack();
@@ -658,10 +654,15 @@ $titulo = 'Registrar Recesso - Gerenciamento de Ambientes';
         .info-box strong { color: #0e1a2b; }
         .info-box.success { border-left-color: #28a745; background: #e6f7e9; }
         
-        .alert { padding: 12px 16px; border-radius: 12px; font-size: 14px; font-weight: 500; margin-bottom: 18px; display: flex; align-items: center; gap: 8px; }
+        /* CORREÇÃO DO ALERTA */
+        .alert { padding: 20px 24px; border-radius: 12px; font-size: 14px; font-weight: 500; margin-bottom: 24px; display: flex; align-items: flex-start; gap: 16px; line-height: 1.6; max-width: 900px; width: 100%; align-self: center; }
+        .alert i { font-size: 24px; margin-top: 2px; flex-shrink: 0; }
+        .alert-content { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+        .alert-item { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #1a2639; margin-top: 8px; }
+        
         .alert-danger { background: #ffe9e9; color: #b33a3a; border: 1px solid #ffd6d6; }
         .alert-success { background: #e6f7e9; color: #1e8546; border: 1px solid #c8f0cf; }
-        .alert i { font-size: 18px; }
+        
         .badge-info-box { display: inline-block; background: #e3f2fd; color: #0d47a1; padding: 2px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; }
 
         @media (max-width: 640px) {
@@ -674,6 +675,7 @@ $titulo = 'Registrar Recesso - Gerenciamento de Ambientes';
             .checkbox-grid-cursos { grid-template-columns: 1fr; }
             .periodo-opcoes { flex-direction: column; gap: 8px; }
             .checkbox-grid-simples { flex-direction: column; }
+            .alert { flex-direction: column; }
         }
         @media (max-width: 820px) { .sidebar { display: none; } }
     </style>
@@ -769,19 +771,21 @@ $titulo = 'Registrar Recesso - Gerenciamento de Ambientes';
         <header class="page-header">
             <div>
                 <h1 class="page-title"><i class="fas fa-calendar-times"></i> Registrar Recesso</h1>
-                <p class="page-subtitle">Registre feriados, recessos ou paralisação de aulas · <strong><?php echo htmlspecialchars($nomeUnidadeAtual, ENT_QUOTES, 'UTF-8'); ?></strong></p>
+                <p class="page-subtitle">Registre feriados, recessos ou paralisação de aulas • <strong><?php echo htmlspecialchars($nomeUnidadeAtual, ENT_QUOTES, 'UTF-8'); ?></strong></p>
             </div>
             <a href="listar_recesso.php" class="btn btn-secondary"><i class="fas fa-arrow-left"></i> Ver Recessos</a>
         </header>
 
         <?php if ($mensagem_sucesso): ?>
-            <div class="alert alert-success" style="margin-bottom: 20px; border-left: 4px solid #28a745; padding: 16px 20px; border-radius: 8px; background: #f0faf3;">
-                <i class="fas fa-check-circle" style="color: #28a745; font-size: 20px; margin-right: 10px;"></i> <?php echo $mensagem_sucesso; ?>
+            <div class="alert alert-success">
+                <i class="fas fa-check-circle"></i>
+                <?php echo $mensagem_sucesso; ?>
             </div>
         <?php endif; ?>
         <?php if ($mensagem_erro): ?>
-            <div class="alert alert-danger" style="margin-bottom: 20px; border-left: 4px solid #dc3545; padding: 16px 20px; border-radius: 8px; background: #fdf0f0;">
-                <i class="fas fa-exclamation-circle" style="color: #dc3545; font-size: 20px; margin-right: 10px;"></i> <?php echo htmlspecialchars($mensagem_erro); ?>
+            <div class="alert alert-danger">
+                <i class="fas fa-exclamation-circle"></i>
+                <div class="alert-content"><?php echo $mensagem_erro; ?></div>
             </div>
         <?php endif; ?>
 

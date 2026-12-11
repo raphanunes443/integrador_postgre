@@ -1289,12 +1289,6 @@ $titulo = 'Relatório de Ocupação - ' . $nome_unidade;
             </p>
         </div>
 
-        <div class="header-actions">
-            <a href="../AUTENTIFICACAO_ACESSO/dashboard.php" class="btn">
-                <i class="fas fa-arrow-left"></i>
-                Voltar ao Dashboard
-            </a>
-
             <span style="font-size: 13px; color: #7a8aa0;">
                 <i class="fas fa-building"></i>
                 <?php echo htmlspecialchars($nome_cliente); ?>

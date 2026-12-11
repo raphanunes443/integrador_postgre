@@ -49,9 +49,12 @@ $is_unidades = (strpos($caminho_atual, 'UNIDADES') !== false);
 $is_cursos = (strpos($caminho_atual, 'CURSOS') !== false);
 $is_salas = (strpos($caminho_atual, 'SALAS') !== false);
 $is_cronograma = (strpos($caminho_atual, 'CRONOGRAMA_AULAS') !== false);
-$is_mapa = (strpos($caminho_atual, 'MAPA') !== false);
 $is_recessos = (strpos($caminho_atual, 'RECESSOS') !== false);
 $is_resetar_senha = (strpos($caminho_atual, 'resetar_senha') !== false);
+
+// CORREÇÃO AQUI: Especifica melhor qual é a página do mapa e qual é a do relatório
+$is_relatorio = (strpos($caminho_atual, 'relatorio.php') !== false);
+$is_mapa = (strpos($caminho_atual, 'mapa_salas_dia.php') !== false || strpos($caminho_atual, 'MAPA/') !== false) && !$is_relatorio;
 
 // Buscar unidades para o Modal e descobrir o nome da unidade atual
 $unidades_modal = [];
@@ -143,6 +146,14 @@ if ($pode_gerenciar) {
             <i class="fas fa-map"></i>
             <span>Mapa de Ocupação</span>
             <span class="badge-menu">novo</span>
+        </a>
+
+        <!-- NOVO BOTÃO: RELATÓRIO DE OCUPAÇÃO -->
+        <a href="../MAPA/relatorio.php?unidade=<?php echo $_SESSION['usuario_unidade'] ?? ''; ?>" 
+           class="menu-item <?php echo $is_relatorio ? 'active' : ''; ?> <?php echo !$tem_unidade_selecionada ? 'link-bloqueado' : ''; ?>"
+           data-bloqueado="<?php echo !$tem_unidade_selecionada ? 'true' : 'false'; ?>">
+            <i class="fas fa-file-invoice"></i>
+            <span>Relatório de Ocupação</span>
         </a>
 
         <?php if ($pode_gerenciar): ?>
@@ -332,7 +343,6 @@ document.addEventListener('DOMContentLoaded', function() {
             this.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Salvando...';
             this.disabled = true;
 
-            // A MÁGICA ACONTECE AQUI: O PHP injeta o caminho absoluto correto
             const urlProcessamento = '<?php echo str_replace($_SERVER["DOCUMENT_ROOT"], "", str_replace("\\", "/", __DIR__)) . "/../UNIDADES/processar_troca_unidade.php"; ?>';
 
             fetch(urlProcessamento, {

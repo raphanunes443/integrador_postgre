@@ -386,7 +386,7 @@ $message = getMessage();
             <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                 <a href="listar_aulas.php" class="btn btn-secondary"><i class="fas fa-arrow-left"></i> Voltar</a>
                 <?php if ($cursoSelecionado): ?>
-                    <a href="editar_curso.php?id=<?php echo $cursoSelecionado['id_curso']; ?>" class="btn btn-primary"><i class="fas fa-edit"></i> Editar Curso</a>
+                    <a href="../CURSOS/editar_cursos.php?id=<?php echo $cursoSelecionado['id_curso']; ?>" class="btn btn-primary"><i class="fas fa-edit"></i> Editar Curso</a>
                     <a href="agendar_aula.php" class="btn btn-success"><i class="fas fa-plus"></i> Nova Aula</a>
                 <?php endif; ?>
             </div>

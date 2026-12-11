@@ -2,7 +2,7 @@
 // ==========================================================
 // agendar_aula.php - Cadastro de Aulas (Múltiplas) com Sugestão de Salas
 // MODIFICADO PARA MULTI-TENANT E CORRIGIDO LIMITE DE GERAÇÃO
-// CORRIGIDO: Validação de recesso agora é feita no PHP (à prova de falhas)
+// MELHORIA: Trava de horário e salas pré-carregadas baseadas no turno do curso
 // ==========================================================
 
 if (session_status() === PHP_SESSION_NONE) {
@@ -34,11 +34,10 @@ $tipo_usuario = $_SESSION['tipo_usuario'] ?? '';
 $id_unidade_usuario = $_SESSION['usuario_unidade'] ?? null;
 
 // ============================================================
-// FUNÇÃO PARA BUSCAR DIAS DE RECESSO DA UNIDADE (CORRIGIDA)
+// FUNÇÃO PARA BUSCAR DIAS DE RECESSO DA UNIDADE
 // ============================================================
 function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
     try {
-        // Busca todos os recessos ativos da unidade e do cliente (e os globais)
         $sql = "SELECT data_inicio, data_fim, id_cursos 
                 FROM recessos 
                 WHERE (id_unidade = :id_unidade OR id_unidade IS NULL) 
@@ -55,31 +54,28 @@ function buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso = null) {
         $diasRecesso = [];
         
         foreach ($recessos as $recesso) {
-            // Se o recesso for para cursos específicos, precisamos verificar se este curso está na lista
             if ($id_curso && !empty($recesso['id_cursos'])) {
-                // Transforma "104, 105" em um array ['104', '105'] e limpa os espaços
                 $cursosPermitidos = array_map('trim', explode(',', $recesso['id_cursos']));
-                
-                // Se o curso atual NÃO estiver na lista, ignoramos esse recesso e passamos para o próximo
                 if (!in_array((string)$id_curso, $cursosPermitidos, true)) {
                     continue;
                 }
             }
             
-            // Se chegou até aqui, o recesso se aplica a este curso (ou é global)
-            $dataInicio = new DateTime($recesso['data_inicio']);
-            $dataFim = new DateTime($recesso['data_fim']);
+            $inicioStr = substr($recesso['data_inicio'], 0, 10);
+            $fimStr = substr($recesso['data_fim'], 0, 10);
+            
+            $dataInicio = new DateTime($inicioStr);
+            $dataFim = new DateTime($fimStr);
             $dataFim->modify('+1 day');
             
-            // Adiciona todos os dias do período no array
             while ($dataInicio < $dataFim) {
                 $diasRecesso[] = $dataInicio->format('Y-m-d');
                 $dataInicio->modify('+1 day');
             }
         }
         
-        return array_unique($diasRecesso); // Remove duplicatas, se houver
-    } catch (PDOException $e) {
+        return array_unique($diasRecesso);
+    } catch (Throwable $e) {
         error_log("Erro ao buscar recessos: " . $e->getMessage());
         return [];
     }
@@ -124,6 +120,7 @@ try {
     ]);
     $professores = $stmtProfessores->fetchAll(PDO::FETCH_ASSOC);
     
+    // Busca os dados do curso
     $sqlCursos = "SELECT 
                     c.id_curso,
                     c.numero_curso,
@@ -198,9 +195,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $id_curso = $_POST['id_curso'] ?? '';
     $id_professor = $_POST['id_professor'] ?? null;
     $id_sala = $_POST['id_sala'] ?? '';
-    $horario_inicio = $_POST['horario_inicio'] ?? '';
-    $horario_fim = $_POST['horario_fim'] ?? '';
-    $turno = $_POST['turno'] ?? '';
+    
     $status_aula = $_POST['status_aula'] ?? 'agendada';
     $observacao = $_POST['observacao'] ?? '';
     
@@ -208,14 +203,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     
     $erros = [];
     if (empty($id_curso)) $erros[] = 'Curso é obrigatório.';
-    if (empty($id_sala)) $erros[] = 'Sala é obrigatória.';
-    if (empty($horario_inicio)) $erros[] = 'Horário de início é obrigatório.';
-    if (empty($horario_fim)) $erros[] = 'Horário de fim é obrigatório.';
-    if (empty($turno)) $erros[] = 'Turno é obrigatório.';
-    
-    if (!empty($horario_inicio) && !empty($horario_fim) && $horario_inicio >= $horario_fim) {
-        $erros[] = 'Horário de início deve ser anterior ao horário de fim.';
-    }
+    if (empty($id_sala)) $erros[] = 'Selecione uma sala na lista de disponibilidade.';
     
     if (empty($erros)) {
         try {
@@ -241,7 +229,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
 
-            $sqlCurso = "SELECT data_inicio_curso, data_fim_curso_calculada, dias_letivos, dias_semana, numero_curso, nome_curso
+            $sqlCurso = "SELECT data_inicio_curso, data_fim_curso_calculada, dias_letivos, dias_semana, numero_curso, nome_curso, turno_curso
                          FROM cursos 
                          WHERE id_curso = :id_curso 
                          AND id_cliente = :id_cliente
@@ -258,212 +246,224 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$curso) {
                 $mensagem_erro = '❌ Curso não encontrado, não está ativo ou não pertence a esta unidade.';
             } else {
-                $dataInicio = $curso['data_inicio_curso'];
-                $diasLetivos = (int)$curso['dias_letivos'];
-                $diasSemanaCurso = $curso['dias_semana'];
+                $turno = $curso['turno_curso'];
                 
-                if (empty($dataInicio)) {
-                    $mensagem_erro = '❌ O curso não possui data de início definida.';
+                // Busca o horário oficial do turno na tabela configuracoes_turnos
+                $stmtTurno = $conn->prepare("SELECT horario_inicio, horario_fim FROM configuracoes_turnos WHERE turno = :turno LIMIT 1");
+                $stmtTurno->execute([':turno' => $turno]);
+                $configTurno = $stmtTurno->fetch(PDO::FETCH_ASSOC);
+
+                if (!$configTurno || empty($turno)) {
+                    $mensagem_erro = '❌ Não foi possível identificar os horários para o turno deste curso.';
                 } else {
-                    $sqlVerificar = "SELECT COUNT(*) as total FROM cronograma WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
-                    $stmtVerificar = $conn->prepare($sqlVerificar);
-                    $stmtVerificar->execute([
-                        ':id_curso' => $id_curso,
-                        ':id_cliente' => $id_cliente,
-                        ':id_unidade' => $id_unidade_usuario
-                    ]);
-                    $aulasExistentes = $stmtVerificar->fetchColumn();
+                    $horario_inicio = $configTurno['horario_inicio'];
+                    $horario_fim = $configTurno['horario_fim'];
                     
-                    if ($aulasExistentes >= $diasLetivos && $diasLetivos > 0) {
-                        $mensagem_erro = '⚠️ Este curso já possui todas as aulas cadastradas (' . $diasLetivos . ' aulas).';
+                    $dataInicio = $curso['data_inicio_curso'];
+                    $diasLetivos = (int)$curso['dias_letivos'];
+                    $diasSemanaCurso = $curso['dias_semana'];
+                    
+                    if (empty($dataInicio)) {
+                        $mensagem_erro = '❌ O curso não possui data de início definida.';
                     } else {
-                        $diasRecesso = buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso);
+                        $sqlVerificar = "SELECT COUNT(*) as total FROM cronograma WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
+                        $stmtVerificar = $conn->prepare($sqlVerificar);
+                        $stmtVerificar->execute([
+                            ':id_curso' => $id_curso,
+                            ':id_cliente' => $id_cliente,
+                            ':id_unidade' => $id_unidade_usuario
+                        ]);
+                        $aulasExistentes = $stmtVerificar->fetchColumn();
                         
-                        $diasSemanaArray = explode(',', $diasSemanaCurso);
-                        $diasSemanaMap = [
-                            'segunda' => 1, 'terca' => 2, 'quarta' => 3,
-                            'quinta' => 4, 'sexta' => 5, 'sabado' => 6, 'domingo' => 7
-                        ];
-                        
-                        $diasPermitidos = [];
-                        foreach ($diasSemanaArray as $dia) {
-                            $dia = trim($dia);
-                            if (isset($diasSemanaMap[$dia])) {
-                                $diasPermitidos[] = $diasSemanaMap[$dia];
-                            }
-                        }
-                        
-                        // GERAR DATAS COM EMPURRAMENTO DE RECESSOS
-                        $dataAtual = new DateTime($dataInicio);
-                        $contadorDias = 0;
-                        $datasGeradas = [];
-                        $diasPuladosPorRecesso = [];
-                        $totalDiasPercorridos = 0;
-                        
-                        $limiteSeguranca = 730; 
-                        
-                        while ($contadorDias < $diasLetivos && $totalDiasPercorridos < $limiteSeguranca) {
-                            $diaSemana = (int)$dataAtual->format('N');
-                            $dataFormatada = $dataAtual->format('Y-m-d');
+                        if ($aulasExistentes >= $diasLetivos && $diasLetivos > 0) {
+                            $mensagem_erro = '⚠️ Este curso já possui todas as aulas cadastradas (' . $diasLetivos . ' aulas).';
+                        } else {
+                            $diasRecesso = buscarDiasRecesso($conn, $id_unidade, $id_cliente, $id_curso);
                             
-                            if (in_array($dataFormatada, $diasRecesso)) {
-                                $diasPuladosPorRecesso[] = $dataFormatada;
+                            $diasSemanaArray = explode(',', $diasSemanaCurso);
+                            $diasSemanaMap = [
+                                'segunda' => 1, 'terca' => 2, 'quarta' => 3,
+                                'quinta' => 4, 'sexta' => 5, 'sabado' => 6, 'domingo' => 7
+                            ];
+                            
+                            $diasPermitidos = [];
+                            foreach ($diasSemanaArray as $dia) {
+                                $dia = trim($dia);
+                                if (isset($diasSemanaMap[$dia])) {
+                                    $diasPermitidos[] = $diasSemanaMap[$dia];
+                                }
+                            }
+                            
+                            $dataAtual = new DateTime($dataInicio);
+                            $contadorDias = 0;
+                            $datasGeradas = [];
+                            $diasPuladosPorRecesso = [];
+                            $totalDiasPercorridos = 0;
+                            
+                            $limiteSeguranca = 730; 
+                            
+                            while ($contadorDias < $diasLetivos && $totalDiasPercorridos < $limiteSeguranca) {
+                                $diaSemana = (int)$dataAtual->format('N');
+                                $dataFormatada = $dataAtual->format('Y-m-d');
+                                
+                                if (in_array($dataFormatada, $diasRecesso)) {
+                                    $diasPuladosPorRecesso[] = $dataFormatada;
+                                    $dataAtual->modify('+1 day');
+                                    $totalDiasPercorridos++;
+                                    continue;
+                                }
+                                
+                                if (in_array($diaSemana, $diasPermitidos)) {
+                                    $datasGeradas[] = clone $dataAtual;
+                                    $contadorDias++;
+                                }
+                                
                                 $dataAtual->modify('+1 day');
                                 $totalDiasPercorridos++;
-                                continue;
                             }
                             
-                            if (in_array($diaSemana, $diasPermitidos)) {
-                                $datasGeradas[] = clone $dataAtual;
-                                $contadorDias++;
-                            }
-                            
-                            $dataAtual->modify('+1 day');
-                            $totalDiasPercorridos++;
-                        }
-                        
-                        if (empty($datasGeradas)) {
-                            $mensagem_erro = '❌ Nenhuma data letiva encontrada para o curso.';
-                        } else {
-                            $conflitos = [];
-                            $conflitosDetalhados = [];
-                            
-                            foreach ($datasGeradas as $dataAula) {
-                                $dataFormatada = $dataAula->format('Y-m-d');
-                                
-                                $sqlCheckDetalhado = "SELECT 
-                                                        cron.id_aula,
-                                                        cron.horario_inicio,
-                                                        cron.horario_fim,
-                                                        cursos.nome_curso,
-                                                        funcionarios.nome_funcionario AS professor
-                                                    FROM cronograma cron
-                                                    LEFT JOIN cursos ON cron.id_curso = cursos.id_curso AND cursos.id_cliente = cron.id_cliente AND cursos.id_unidade = cron.id_unidade
-                                                    LEFT JOIN funcionarios ON cron.id_professor = funcionarios.id_funcionario AND funcionarios.id_cliente = cron.id_cliente AND (funcionarios.id_unidade = cron.id_unidade OR funcionarios.id_unidade IS NULL)
-                                                    WHERE cron.id_sala = :id_sala 
-                                                    AND cron.data_aula = :data_aula 
-                                                    AND cron.id_cliente = :id_cliente
-                                                    AND cron.id_unidade = :id_unidade
-                                                    AND (
-                                                        (cron.horario_inicio < :horario_fim AND cron.horario_fim > :horario_inicio)
-                                                    )";
-                                $stmtCheckDetalhado = $conn->prepare($sqlCheckDetalhado);
-                                $stmtCheckDetalhado->execute([
-                                    ':id_sala' => $id_sala,
-                                    ':data_aula' => $dataFormatada,
-                                    ':horario_inicio' => $horario_inicio,
-                                    ':horario_fim' => $horario_fim,
-                                    ':id_cliente' => $id_cliente,
-                                    ':id_unidade' => $id_unidade_usuario
-                                ]);
-                                $aulaConflitante = $stmtCheckDetalhado->fetch(PDO::FETCH_ASSOC);
-                                
-                                if ($aulaConflitante) {
-                                    $conflitos[] = date('d/m/Y', strtotime($dataFormatada));
-                                    $conflitosDetalhados[] = [
-                                        'data' => date('d/m/Y', strtotime($dataFormatada)),
-                                        'curso' => $aulaConflitante['nome_curso'] ?? 'Não definido',
-                                        'horario' => substr($aulaConflitante['horario_inicio'] ?? '', 0, 5) . ' - ' . substr($aulaConflitante['horario_fim'] ?? '', 0, 5),
-                                        'professor' => $aulaConflitante['professor'] ?? 'Não definido'
-                                    ];
-                                }
-                            }
-                            
-                            if (!empty($conflitos)) {
-                                $mensagemErro = '<div style="background: #fff3cd; padding: 15px; border-radius: 8px; border-left: 4px solid #ffc107;">';
-                                $mensagemErro .= '<strong><i class="fas fa-exclamation-triangle" style="color: #856404;"></i> Conflito de horário detectado!</strong><br><br>';
-                                $mensagemErro .= 'A sala selecionada <strong>não está disponível</strong> em todas as datas do curso.<br>';
-                                $mensagemErro .= 'Foram encontrados conflitos em <strong>' . count($conflitos) . ' data(s)</strong>:<br><br>';
-                                $mensagemErro .= '<ul style="margin: 10px 0; padding-left: 20px;">';
-                                
-                                foreach ($conflitosDetalhados as $conflito) {
-                                    $mensagemErro .= '<li>📅 <strong>' . $conflito['data'] . '</strong> - ';
-                                    $mensagemErro .= 'Ocupado por: <strong>' . htmlspecialchars($conflito['curso']) . '</strong> ';
-                                    $mensagemErro .= '(' . $conflito['horario'] . ') ';
-                                    $mensagemErro .= '| Professor: ' . htmlspecialchars($conflito['professor']);
-                                    $mensagemErro .= '</li>';
-                                }
-                                
-                                $mensagemErro .= '</ul><br>';
-                                $mensagemErro .= '💡 <strong>Sugestões:</strong><br>';
-                                $mensagemErro .= '• Escolha outra sala disponível<br>';
-                                $mensagemErro .= '• Altere o horário das aulas<br>';
-                                $mensagemErro .= '• Verifique os dias da semana do curso';
-                                $mensagemErro .= '</div>';
-                                
-                                $mensagem_erro = $mensagemErro;
+                            if (empty($datasGeradas)) {
+                                $mensagem_erro = '❌ Nenhuma data letiva encontrada para o curso.';
                             } else {
-                                // INSERIR AULAS
-                                $conn->beginTransaction();
+                                $conflitos = [];
+                                $conflitosDetalhados = [];
                                 
-                                try {
-                                    $sqlInsert = "INSERT INTO cronograma (
-                                                    id_curso, id_professor, id_sala, id_unidade, id_cliente,
-                                                    data_aula, horario_inicio, horario_fim, turno, status_aula, observacao
-                                                ) VALUES (
-                                                    :id_curso, :id_professor, :id_sala, :id_unidade, :id_cliente,
-                                                    :data_aula, :horario_inicio, :horario_fim, :turno, :status_aula, :observacao
-                                                )";
+                                foreach ($datasGeradas as $dataAula) {
+                                    $dataFormatada = $dataAula->format('Y-m-d');
                                     
-                                    $stmtInsert = $conn->prepare($sqlInsert);
-                                    $aulasInseridas = 0;
-                                    $ultimaData = null;
+                                    $sqlCheckDetalhado = "SELECT 
+                                                            cron.id_aula,
+                                                            cron.horario_inicio,
+                                                            cron.horario_fim,
+                                                            cursos.nome_curso,
+                                                            funcionarios.nome_funcionario AS professor
+                                                        FROM cronograma cron
+                                                        LEFT JOIN cursos ON cron.id_curso = cursos.id_curso AND cursos.id_cliente = cron.id_cliente AND cursos.id_unidade = cron.id_unidade
+                                                        LEFT JOIN funcionarios ON cron.id_professor = funcionarios.id_funcionario AND funcionarios.id_cliente = cron.id_cliente AND (funcionarios.id_unidade = cron.id_unidade OR funcionarios.id_unidade IS NULL)
+                                                        WHERE cron.id_sala = :id_sala 
+                                                        AND cron.data_aula = :data_aula 
+                                                        AND cron.id_cliente = :id_cliente
+                                                        AND cron.id_unidade = :id_unidade
+                                                        AND (
+                                                            (cron.horario_inicio < :horario_fim AND cron.horario_fim > :horario_inicio)
+                                                        )";
+                                    $stmtCheckDetalhado = $conn->prepare($sqlCheckDetalhado);
+                                    $stmtCheckDetalhado->execute([
+                                        ':id_sala' => $id_sala,
+                                        ':data_aula' => $dataFormatada,
+                                        ':horario_inicio' => $horario_inicio,
+                                        ':horario_fim' => $horario_fim,
+                                        ':id_cliente' => $id_cliente,
+                                        ':id_unidade' => $id_unidade_usuario
+                                    ]);
+                                    $aulaConflitante = $stmtCheckDetalhado->fetch(PDO::FETCH_ASSOC);
                                     
-                                    foreach ($datasGeradas as $dataAula) {
-                                        $dataFormatada = $dataAula->format('Y-m-d');
+                                    if ($aulaConflitante) {
+                                        $conflitos[] = date('d/m/Y', strtotime($dataFormatada));
+                                        $conflitosDetalhados[] = [
+                                            'data' => date('d/m/Y', strtotime($dataFormatada)),
+                                            'curso' => $aulaConflitante['nome_curso'] ?? 'Não definido',
+                                            'horario' => substr($aulaConflitante['horario_inicio'] ?? '', 0, 5) . ' - ' . substr($aulaConflitante['horario_fim'] ?? '', 0, 5),
+                                            'professor' => $aulaConflitante['professor'] ?? 'Não definido'
+                                        ];
+                                    }
+                                }
+                                
+                                if (!empty($conflitos)) {
+                                    $mensagemErro = '<div style="background: #fff3cd; padding: 15px; border-radius: 8px; border-left: 4px solid #ffc107;">';
+                                    $mensagemErro .= '<strong><i class="fas fa-exclamation-triangle" style="color: #856404;"></i> Conflito de horário detectado!</strong><br><br>';
+                                    $mensagemErro .= 'A sala selecionada <strong>não está disponível</strong> em todas as datas do curso.<br>';
+                                    $mensagemErro .= 'Foram encontrados conflitos em <strong>' . count($conflitos) . ' data(s)</strong>:<br><br>';
+                                    $mensagemErro .= '<ul style="margin: 10px 0; padding-left: 20px;">';
+                                    
+                                    foreach ($conflitosDetalhados as $conflito) {
+                                        $mensagemErro .= '<li>📅 <strong>' . $conflito['data'] . '</strong> - ';
+                                        $mensagemErro .= 'Ocupado por: <strong>' . htmlspecialchars($conflito['curso']) . '</strong> ';
+                                        $mensagemErro .= '(' . $conflito['horario'] . ') ';
+                                        $mensagemErro .= '| Professor: ' . htmlspecialchars($conflito['professor']);
+                                        $mensagemErro .= '</li>';
+                                    }
+                                    
+                                    $mensagemErro .= '</ul><br>';
+                                    $mensagemErro .= '💡 <strong>Sugestões:</strong><br>';
+                                    $mensagemErro .= '• Escolha outra sala disponível<br>';
+                                    $mensagemErro .= '• Altere o horário das aulas<br>';
+                                    $mensagemErro .= '• Verifique os dias da semana do curso';
+                                    $mensagemErro .= '</div>';
+                                    
+                                    $mensagem_erro = $mensagemErro;
+                                } else {
+                                    $conn->beginTransaction();
+                                    
+                                    try {
+                                        $sqlInsert = "INSERT INTO cronograma (
+                                                        id_curso, id_professor, id_sala, id_unidade, id_cliente,
+                                                        data_aula, horario_inicio, horario_fim, turno, status_aula, observacao
+                                                    ) VALUES (
+                                                        :id_curso, :id_professor, :id_sala, :id_unidade, :id_cliente,
+                                                        :data_aula, :horario_inicio, :horario_fim, :turno, :status_aula, :observacao
+                                                    )";
                                         
-                                        $resultado = $stmtInsert->execute([
-                                            ':id_curso' => $id_curso,
-                                            ':id_professor' => !empty($id_professor) ? $id_professor : null,
-                                            ':id_sala' => $id_sala,
-                                            ':id_unidade' => $id_unidade,
-                                            ':id_cliente' => $id_cliente,
-                                            ':data_aula' => $dataFormatada,
-                                            ':horario_inicio' => $horario_inicio,
-                                            ':horario_fim' => $horario_fim,
-                                            ':turno' => $turno,
-                                            ':status_aula' => $status_aula,
-                                            ':observacao' => $observacao
-                                        ]);
+                                        $stmtInsert = $conn->prepare($sqlInsert);
+                                        $aulasInseridas = 0;
+                                        $ultimaData = null;
                                         
-                                        if ($resultado) {
-                                            $aulasInseridas++;
-                                            $ultimaData = $dataFormatada;
+                                        foreach ($datasGeradas as $dataAula) {
+                                            $dataFormatada = $dataAula->format('Y-m-d');
+                                            
+                                            $resultado = $stmtInsert->execute([
+                                                ':id_curso' => $id_curso,
+                                                ':id_professor' => !empty($id_professor) ? $id_professor : null,
+                                                ':id_sala' => $id_sala,
+                                                ':id_unidade' => $id_unidade,
+                                                ':id_cliente' => $id_cliente,
+                                                ':data_aula' => $dataFormatada,
+                                                ':horario_inicio' => $horario_inicio,
+                                                ':horario_fim' => $horario_fim,
+                                                ':turno' => $turno,
+                                                ':status_aula' => $status_aula,
+                                                ':observacao' => $observacao
+                                            ]);
+                                            
+                                            if ($resultado) {
+                                                $aulasInseridas++;
+                                                $ultimaData = $dataFormatada;
+                                            }
                                         }
-                                    }
-                                    
-                                    $conn->commit();
-                                    
-                                    if ($ultimaData) {
-                                        $sqlUpdateFim = "UPDATE cursos SET data_fim_curso_calculada = :data_fim WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
-                                        $stmtUpdateFim = $conn->prepare($sqlUpdateFim);
-                                        $stmtUpdateFim->execute([
-                                            ':data_fim' => $ultimaData,
-                                            ':id_curso' => $id_curso,
-                                            ':id_cliente' => $id_cliente,
-                                            ':id_unidade' => $id_unidade_usuario
-                                        ]);
-                                    }
-                                    
-                                    $mensagem = "✅ <strong>{$aulasInseridas} aulas</strong> cadastradas com sucesso para o curso " . 
-                                                "<strong>" . $curso['numero_curso'] . "</strong> - " . $curso['nome_curso'] .
-                                                " (<strong>" . count($datasGeradas) . "</strong> dias letivos)";
+                                        
+                                        $conn->commit();
+                                        
+                                        if ($ultimaData) {
+                                            $sqlUpdateFim = "UPDATE cursos SET data_fim_curso_calculada = :data_fim WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
+                                            $stmtUpdateFim = $conn->prepare($sqlUpdateFim);
+                                            $stmtUpdateFim->execute([
+                                                ':data_fim' => $ultimaData,
+                                                ':id_curso' => $id_curso,
+                                                ':id_cliente' => $id_cliente,
+                                                ':id_unidade' => $id_unidade_usuario
+                                            ]);
+                                        }
+                                        
+                                        $mensagem = "✅ <strong>{$aulasInseridas} aulas</strong> cadastradas com sucesso para o curso " . 
+                                                    "<strong>" . $curso['numero_curso'] . "</strong> - " . $curso['nome_curso'] .
+                                                    " (<strong>" . count($datasGeradas) . "</strong> dias letivos)";
 
-                                    if (!empty($diasPuladosPorRecesso)) {
-                                        $totalRecessos = count($diasPuladosPorRecesso);
-                                        $mensagem .= "<br>📅 <strong>{$totalRecessos} " . ($totalRecessos > 1 ? 'dias' : 'dia') . " de recesso</strong> foram automaticamente <strong>ignorados</strong> durante o agendamento.";
+                                        if (!empty($diasPuladosPorRecesso)) {
+                                            $totalRecessos = count($diasPuladosPorRecesso);
+                                            $mensagem .= "<br>📅 <strong>{$totalRecessos} " . ($totalRecessos > 1 ? 'dias' : 'dia') . " de recesso</strong> foram automaticamente <strong>ignorados</strong> durante o agendamento.";
+                                        }
+                                        if ($ultimaData) {
+                                            $mensagem .= "<br>📅 <strong>Nova data de fim do curso:</strong> " . date('d/m/Y', strtotime($ultimaData));
+                                        }
+                                        
+                                        $_SESSION['mensagem_sucesso'] = $mensagem;
+                                        header('Location: listar_aulas.php');
+                                        exit;
+                                        
+                                    } catch (PDOException $e) {
+                                        $conn->rollBack();
+                                        $mensagem_erro = '❌ Erro ao cadastrar aulas: ' . $e->getMessage();
                                     }
-                                    if ($ultimaData) {
-                                        $mensagem .= "<br>📅 <strong>Nova data de fim do curso:</strong> " . date('d/m/Y', strtotime($ultimaData));
-                                    }
-                                    
-                                    $_SESSION['mensagem_sucesso'] = $mensagem;
-                                    header('Location: listar_aulas.php');
-                                    exit;
-                                    
-                                } catch (PDOException $e) {
-                                    $conn->rollBack();
-                                    $mensagem_erro = '❌ Erro ao cadastrar aulas: ' . $e->getMessage();
                                 }
                             }
                         }
@@ -485,17 +485,14 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
     header('Content-Type: application/json');
     
     $id_curso = $_GET['id_curso'] ?? 0;
-    $horario_inicio = $_GET['horario_inicio'] ?? '';
-    $horario_fim = $_GET['horario_fim'] ?? '';
-    $turno = $_GET['turno'] ?? '';
     
-    if (empty($id_curso) || empty($horario_inicio) || empty($horario_fim)) {
-        echo json_encode(['error' => 'Dados incompletos']);
+    if (empty($id_curso)) {
+        echo json_encode(['error' => 'Selecione um curso primeiro.']);
         exit;
     }
     
     try {
-        $sqlCurso = "SELECT data_inicio_curso, data_fim_curso_calculada, dias_letivos, dias_semana, id_unidade 
+        $sqlCurso = "SELECT data_inicio_curso, data_fim_curso_calculada, dias_letivos, dias_semana, id_unidade, turno_curso
                      FROM cursos 
                      WHERE id_curso = :id_curso AND id_cliente = :id_cliente AND id_unidade = :id_unidade";
         $stmtCurso = $conn->prepare($sqlCurso);
@@ -510,6 +507,16 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
             echo json_encode(['error' => 'Curso não encontrado']);
             exit;
         }
+        
+        $turno = $curso['turno_curso'];
+        
+        // Busca o horário oficial do turno na tabela configuracoes_turnos
+        $stmtTurno = $conn->prepare("SELECT horario_inicio, horario_fim FROM configuracoes_turnos WHERE turno = :turno LIMIT 1");
+        $stmtTurno->execute([':turno' => $turno]);
+        $configTurno = $stmtTurno->fetch(PDO::FETCH_ASSOC);
+        
+        $horario_inicio = $configTurno ? $configTurno['horario_inicio'] : '08:00:00';
+        $horario_fim = $configTurno ? $configTurno['horario_fim'] : '12:00:00';
         
         $diasRecesso = buscarDiasRecesso($conn, $curso['id_unidade'], $id_cliente, $id_curso);
         
@@ -670,7 +677,9 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'verificar_salas') {
             'total_salas' => $totalSalas,
             'total_disponiveis' => $totalDisponiveis,
             'total_datas' => count($datasGeradas),
-            'dias_recesso' => count($diasRecesso)
+            'dias_recesso' => count($diasRecesso),
+            'horario_inicio' => substr($horario_inicio, 0, 5),
+            'horario_fim' => substr($horario_fim, 0, 5)
         ]);
         
     } catch (PDOException $e) {
@@ -717,6 +726,7 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
         .form-group label .optional { color: #7a8aa0; font-weight: 400; font-size: 12px; margin-left: 4px; }
         .form-group input, .form-group select, .form-group textarea { width: 100%; padding: 10px 14px; border: 1px solid #e2e9f3; border-radius: 8px; font-size: 14px; background: #fafcff; transition: all 0.2s; font-family: 'Inter', sans-serif; }
         .form-group input:focus, .form-group select:focus, .form-group textarea:focus { border-color: #1a73e8; box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.1); outline: none; }
+        .form-group input:disabled, .form-group select:disabled { background: #f0f4fb; color: #7a8aa0; cursor: not-allowed; }
         .form-group textarea { resize: vertical; min-height: 80px; }
         .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
         .form-actions { display: flex; gap: 12px; margin-top: 24px; justify-content: flex-end; flex-wrap: wrap; }
@@ -746,9 +756,11 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
         .salas-sugeridas.active { display: block; }
         .sala-item { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; margin-bottom: 6px; border-radius: 8px; border: 1px solid #e2e9f3; transition: all 0.2s; cursor: pointer; }
         .sala-item:hover { border-color: #1a73e8; box-shadow: 0 2px 8px rgba(26, 115, 232, 0.1); }
+        
         .sala-item.disponivel { border-left: 4px solid #28a745; }
         .sala-item.indisponivel { border-left: 4px solid #dc3545; opacity: 0.7; cursor: not-allowed; }
         .sala-item.em-manutencao { border-left: 4px solid #ffc107; background: #fff8e1 !important; cursor: not-allowed; opacity: 0.85; }
+        
         .sala-item.em-manutencao .numero { color: #e65100; }
         .sala-item.em-manutencao .detalhes { color: #856404; }
         .sala-item.em-manutencao .status-badge { background: #ffc107; color: #856404; }
@@ -758,10 +770,12 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
         .sala-item .info .detalhes { font-size: 12px; color: #7a8aa0; }
         .sala-item .info .detalhes i { margin-right: 4px; }
         .sala-item .status-badge { font-size: 12px; font-weight: 500; padding: 4px 12px; border-radius: 20px; }
+        
         .sala-item .status-badge.disponivel { background: #e6f7e9; color: #1e8546; }
         .sala-item .status-badge.indisponivel { background: #ffe9e9; color: #b33a3a; }
         .sala-item .status-badge.selecionada { background: #1a73e8; color: #ffffff; }
         .sala-item .status-badge.manutencao { background: #ffc107; color: #856404; }
+        
         .salas-container { margin-top: 10px; max-height: 300px; overflow-y: auto; border: 1px solid #e2e9f3; border-radius: 8px; padding: 10px; background: #fafcff; }
         .salas-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px; }
         .salas-header .total-info { font-size: 13px; color: #5a6a7e; }
@@ -772,13 +786,11 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
         .loading-salas { display: none; text-align: center; padding: 20px; color: #7a8aa0; }
         .loading-salas i { font-size: 24px; color: #1a73e8; animation: spin 1s linear infinite; }
         @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
-        .mensagem-horario { padding: 12px 16px; background: #f0f7ff; border-radius: 8px; border-left: 4px solid #1a73e8; color: #5a6a7e; display: block; }
-        .mensagem-horario i { color: #1a73e8; margin-right: 8px; }
-        .mensagem-horario strong { color: #0e1a2b; }
         .sala-selecionada { display: none; padding: 10px 14px; background: #e6f7e9; border-radius: 8px; border-left: 4px solid #28a745; margin-top: 8px; }
         .sala-selecionada i { color: #28a745; margin-right: 8px; }
         .sala-selecionada strong { color: #1e8546; }
         .sala-selecionada span { color: #1e8546; font-weight: 500; }
+        .aviso-trava { font-size: 12px; color: #e37400; margin-top: 4px; display: block; font-weight: 600; }
         @media (max-width: 640px) {
             .main { padding: 16px; }
             .card-panel { padding: 20px; }
@@ -819,9 +831,9 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
             <div class="info-box">
                 <p><i class="fas fa-info-circle"></i> <strong>Como funciona:</strong></p>
                 <p>1. Selecione um curso <strong>ativo</strong> que ainda <strong>não possui todas as aulas cadastradas</strong>.</p>
-                <p>2. Preencha os dados da aula (horário, turno).</p>
+                <p>2. O sistema carrega o turno e horário do curso automaticamente.</p>
                 <p>3. O sistema irá <strong>verificar automaticamente</strong> a disponibilidade de <strong>todas as salas</strong> da unidade.</p>
-                <p>4. Escolha uma das salas sugeridas ou selecione outra manualmente.</p>
+                <p>4. Escolha uma das salas sugeridas abaixo clicando nela.</p>
                 <p>5. O professor é <strong>opcional</strong> - pode ser definido depois.</p>
             </div>
 
@@ -829,13 +841,16 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                 <p><i class="fas fa-exclamation-triangle"></i> <strong>Atenção:</strong></p>
                 <p>• Apenas cursos <strong>ativos</strong> e com aulas <strong>pendentes</strong> são exibidos.</p>
                 <p>• Cursos já concluídos ou com todas as aulas cadastradas <strong>não aparecem</strong>.</p>
-                <p>• O sistema mostra <strong>todas as salas</strong> da unidade com seus detalhes.</p>
-                <p>• Salas em <strong>manutenção</strong> aparecem com <strong>fundo AMARELO</strong> e não podem ser selecionadas.</p>
-                <p>• Salas <strong>inativas</strong> não são exibidas.</p>
+                <p>• <strong>O turno e horário são definidos no curso e não podem ser alterados aqui.</strong></p>
                 <p>• <strong>Dias de recesso</strong> são automaticamente <strong>pulados</strong> e as aulas são <strong>empurradas</strong> para os próximos dias úteis.</p>
             </div>
 
             <form method="POST" action="" id="formCadastro">
+                <!-- CAMPO OCULTO PARA O TURNO (Puxado do curso) -->
+                <input type="hidden" name="turno" id="turno_hidden" value="">
+                <!-- CAMPO OCULTO PARA A SALA (Preenchido ao clicar no cartão) -->
+                <input type="hidden" name="id_sala" id="id_sala_hidden" value="" required>
+
                 <div class="form-row">
                     <div class="form-group">
                         <label for="id_curso">
@@ -914,64 +929,14 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
 
                 <div class="form-row">
                     <div class="form-group">
-                        <label for="id_sala"><i class="fas fa-door-open"></i> Sala <span class="required">*</span></label>
-                        
-                        <div id="mensagemSelecioneHorario" class="mensagem-horario">
-                            <i class="fas fa-info-circle"></i>
-                            <strong>Preencha o horário primeiro!</strong><br>
-                            <span style="font-size: 13px;">Insira o horário de início e fim para verificar a disponibilidade das salas.</span>
-                        </div>
-                        
-                        <select name="id_sala" id="id_sala" style="width: 100%; display: none;" required>
-                            <option value="">Selecione uma sala</option>
-                            <?php foreach ($todasSalas as $sala): ?>
-                                <option value="<?php echo $sala['id_sala']; ?>">
-                                    Sala <?php echo htmlspecialchars($sala['numero_sala']); ?>
-                                    <?php if (!empty($sala['tipo_sala'])): ?>
-                                        - <?php echo htmlspecialchars($sala['tipo_sala']); ?>
-                                    <?php endif; ?>
-                                    (<?php echo $sala['capacidade_sala']; ?> pessoas)
-                                </option>
-                            <?php endforeach; ?>
-                        </select>
-                        
-                        <div id="salaSelecionada" class="sala-selecionada">
-                            <i class="fas fa-check-circle"></i>
-                            <strong>Sala selecionada:</strong>
-                            <span id="nomeSalaSelecionada"></span>
-                        </div>
-                        
-                        <small style="color: #7a8aa0; font-size: 12px; display: block; margin-top: 8px;">
-                            <i class="fas fa-info-circle"></i> Selecione uma sala disponível na lista de salas sugeridas abaixo
-                        </small>
-                    </div>
-
-                    <div class="form-group">
-                        <label for="turno"><i class="fas fa-sun"></i> Turno <span class="required">*</span></label>
-                        <select name="turno" id="turno" required>
-                            <option value="">Selecione o turno</option>
-                            <option value="manha">☀️ Manhã</option>
-                            <option value="tarde">☀️ Tarde</option>
-                            <option value="noite">🌙 Noite</option>
-                        </select>
-                        <small style="color: #7a8aa0; font-size: 12px;">
-                            <i class="fas fa-info-circle"></i> O turno do curso será sugerido automaticamente
-                        </small>
-                    </div>
-                </div>
-
-                <div class="form-row">
-                    <div class="form-group">
                         <label for="horario_inicio"><i class="fas fa-clock"></i> Horário Início <span class="required">*</span></label>
-                        <input type="time" name="horario_inicio" id="horario_inicio" required>
-                        <small style="color: #7a8aa0; font-size: 12px;">
-                            <i class="fas fa-info-circle"></i> Este horário será aplicado a todas as aulas
-                        </small>
+                        <input type="time" name="horario_inicio" id="horario_inicio" required disabled>
+                        <small id="aviso_horario" class="aviso-trava"><i class="fas fa-lock"></i> Definido pelo turno do curso (não editável)</small>
                     </div>
 
                     <div class="form-group">
                         <label for="horario_fim"><i class="fas fa-clock"></i> Horário Fim <span class="required">*</span></label>
-                        <input type="time" name="horario_fim" id="horario_fim" required>
+                        <input type="time" name="horario_fim" id="horario_fim" required disabled>
                     </div>
                 </div>
 
@@ -984,15 +949,22 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                     </div>
                     <div id="listaSalas">
                         <div class="loading-salas" id="loadingSalas" style="display: block;">
-                            <i class="fas fa-spinner"></i> Verificando disponibilidade das salas...
+                            <i class="fas fa-spinner"></i> Selecione um curso para carregar as salas...
                         </div>
                     </div>
                     <small style="color: #7a8aa0; font-size: 12px; display: block; margin-top: 8px;">
                         <i class="fas fa-info-circle"></i> 
                         <span style="color: #28a745;">✅ Verde</span> = Disponível | 
                         <span style="color: #dc3545;">❌ Vermelho</span> = Ocupada | 
-                        <span style="background: #fff8e1; color: #856404; padding: 0 6px; border-radius: 4px;">🟨 Amarelo</span> = Em Manutenção (não selecionável)
+                        <span style="background: #fff8e1; color: #856404; padding: 0 6px; border-radius: 4px;">🟨 Amarelo</span> = Em Manutenção
                     </small>
+                </div>
+                
+                <!-- Caixa de aviso que aparece quando uma sala é selecionada -->
+                <div id="salaSelecionada" class="sala-selecionada">
+                    <i class="fas fa-check-circle"></i>
+                    <strong>Sala selecionada:</strong>
+                    <span id="nomeSalaSelecionada"></span>
                 </div>
 
                 <div class="form-row">
@@ -1037,66 +1009,41 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
             $('#id_curso').select2({ placeholder: 'Digite o número da turma ou nome do curso...', allowClear: true, width: '100%' });
             $('#id_professor').select2({ placeholder: 'Buscar professor...', allowClear: true, width: '100%' });
 
-            let timeoutVerificarSalas = null;
-
-            function controlarExibicaoSala() {
-                const horarioInicio = $('#horario_inicio').val();
-                const horarioFim = $('#horario_fim').val();
-                const turno = $('#turno').val();
-                const idCurso = $('#id_curso').val();
-                
-                const temHorario = horarioInicio && horarioFim && turno && idCurso;
-                
-                if (temHorario) {
-                    $('#mensagemSelecioneHorario').hide();
-                    $('#id_sala').show();
-                    $('#salaSelecionada').hide();
-                } else {
-                    $('#mensagemSelecioneHorario').show();
-                    $('#id_sala').hide();
-                    $('#salaSelecionada').hide();
-                }
-            }
-
-            $('#id_sala').on('change', function() {
-                const selectedOption = $(this).find('option:selected');
-                const idSala = $(this).val();
-                if (idSala) {
-                    $('#nomeSalaSelecionada').text(selectedOption.text());
-                    $('#salaSelecionada').show();
-                } else {
-                    $('#salaSelecionada').hide();
-                }
-            });
-
             function verificarSalasDisponiveis() {
                 const idCurso = $('#id_curso').val();
-                const horarioInicio = $('#horario_inicio').val();
-                const horarioFim = $('#horario_fim').val();
-                const turno = $('#turno').val();
-                
-                if (!idCurso || !horarioInicio || !horarioFim || !turno) {
+
+                if (!idCurso) {
                     $('#salasSugeridas').removeClass('active');
                     return;
                 }
                 
+                $('#salasSugeridas').addClass('active');
                 $('#loadingSalas').show();
-                $('#listaSalas').html('<div class="loading-salas" style="display: block;"><i class="fas fa-spinner"></i> Verificando disponibilidade das salas...</div>');
+                $('#listaSalas').html('<div class="loading-salas" style="display: block;"><i class="fas fa-spinner"></i> Carregando salas...</div>');
                 
                 $.ajax({
                     url: window.location.href,
                     type: 'GET',
-                    data: { ajax: 'verificar_salas', id_curso: idCurso, horario_inicio: horarioInicio, horario_fim: horarioFim, turno: turno },
+                    data: { 
+                        ajax: 'verificar_salas', 
+                        id_curso: idCurso
+                    },
                     dataType: 'json',
                     success: function(response) {
                         $('#loadingSalas').hide();
                         
                         if (response.error) {
-                            $('#salasSugeridas').removeClass('active');
+                            $('#listaSalas').html('<div style="text-align: center; padding: 20px; color: #dc3545;"><i class="fas fa-exclamation-circle"></i> ' + response.error + '</div>');
                             return;
                         }
                         
                         if (response.success) {
+                            // Preenche os horários automaticamente com base no turno retornado
+                            if (response.horario_inicio && response.horario_fim) {
+                                $('#horario_inicio').val(response.horario_inicio);
+                                $('#horario_fim').val(response.horario_fim);
+                            }
+
                             const salas = response.salas;
                             const totalSalas = response.total_salas;
                             const totalDisponiveis = response.total_disponiveis;
@@ -1110,6 +1057,7 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                             infoHtml += '<span class="disponivel-count">✅ ' + totalDisponiveis + ' disponíveis</span> | ';
                             infoHtml += '<span class="indisponivel-count">❌ ' + (totalSalas - totalDisponiveis - totalManutencao) + ' ocupadas</span>';
                             if (totalManutencao > 0) infoHtml += ' | <span class="manutencao-count">🟨 ' + totalManutencao + ' em manutenção</span>';
+                            
                             infoHtml += ' | 📅 ' + totalDatas + ' dias letivos';
                             if (diasRecesso > 0) infoHtml += ' | <span style="color: #ff6b00;">⏳ ' + diasRecesso + ' dias pulados</span>';
                             $('#totalSalasInfo').html(infoHtml);
@@ -1141,13 +1089,17 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                                     let statusText = '';
                                     let statusBadgeClass = '';
                                     
-                                    if (emManutencao) { statusClass = 'em-manutencao'; statusText = '🟨 Em Manutenção'; statusBadgeClass = 'manutencao'; }
-                                    else if (disponivel) { statusClass = 'disponivel'; statusText = '✅ Disponível'; statusBadgeClass = 'disponivel'; }
-                                    else { statusClass = 'indisponivel'; statusText = '❌ Ocupada'; statusBadgeClass = 'indisponivel'; }
+                                    if (emManutencao) { 
+                                        statusClass = 'em-manutencao'; statusText = '🟨 Em Manutenção'; statusBadgeClass = 'manutencao'; 
+                                    } else if (disponivel) { 
+                                        statusClass = 'disponivel'; statusText = '✅ Disponível'; statusBadgeClass = 'disponivel'; 
+                                    } else { 
+                                        statusClass = 'indisponivel'; statusText = '❌ Ocupada'; statusBadgeClass = 'indisponivel'; 
+                                    }
                                     
                                     const podeSelecionar = disponivel && !emManutencao;
                                     
-                                    html += '<div class="sala-item ' + statusClass + '" data-id="' + sala.id_sala + '" data-disponivel="' + (podeSelecionar ? 'true' : 'false') + '" onclick="selecionarSala(' + sala.id_sala + ')">';
+                                    html += '<div class="sala-item ' + statusClass + '" data-id="' + sala.id_sala + '" data-nome="Sala ' + sala.numero_sala + '" data-disponivel="' + (podeSelecionar ? 'true' : 'false') + '" onclick="selecionarSala(' + sala.id_sala + ', \'Sala ' + sala.numero_sala + '\')">';
                                     html += '    <div class="info">';
                                     html += '        <div class="numero"><i class="fas fa-door-open"></i> Sala ' + sala.numero_sala + ' <span style="font-size: 12px; color: #7a8aa0; margin-left: 6px;">(' + tipoSala.replace(/_/g, ' ') + ')</span>';
                                     if (emManutencao) html += ' <span style="font-size: 12px; color: #e65100; margin-left: 8px;">🔧 MANUTENÇÃO</span>';
@@ -1165,27 +1117,16 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                             }
                             
                             $('#listaSalas').html(html);
-                            $('#salasSugeridas').addClass('active');
-                            
-                            $('.sala-item.disponivel').on('click', function() {
-                                const idSala = $(this).data('id');
-                                $('#id_sala').val(idSala).trigger('change');
-                                $('.sala-item').removeClass('selecionada');
-                                $(this).addClass('selecionada');
-                            });
-                            
-                            $('.sala-item.em-manutencao').on('click', function() { alert('🔧 Esta sala está em MANUTENÇÃO e não pode ser selecionada.'); });
-                            $('.sala-item.indisponivel').on('click', function() { alert('❌ Esta sala está OCUPADA e não pode ser selecionada.'); });
                         }
                     },
                     error: function() {
                         $('#loadingSalas').hide();
-                        $('#salasSugeridas').removeClass('active');
+                        $('#listaSalas').html('<div style="text-align: center; padding: 20px; color: #dc3545;"><i class="fas fa-exclamation-circle"></i> Erro ao carregar salas. Tente novamente.</div>');
                     }
                 });
             }
 
-            window.selecionarSala = function(idSala) {
+            window.selecionarSala = function(idSala, nomeSala) {
                 const salaItem = $('.sala-item[data-id="' + idSala + '"]');
                 const disponivel = salaItem.data('disponivel') === true;
                 const emManutencao = salaItem.hasClass('em-manutencao');
@@ -1193,16 +1134,12 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                 if (emManutencao) { alert('🔧 Esta sala está em MANUTENÇÃO e não pode ser selecionada.'); return; }
                 if (!disponivel) { alert('❌ Esta sala está OCUPADA e não pode ser selecionada.'); return; }
                 
-                $('#id_sala').val(idSala).trigger('change');
+                $('#id_sala_hidden').val(idSala);
                 $('.sala-item').removeClass('selecionada');
                 salaItem.addClass('selecionada');
+                $('#nomeSalaSelecionada').text(nomeSala);
+                $('#salaSelecionada').show();
             };
-
-            $('#id_curso, #horario_inicio, #horario_fim, #turno').on('change', function() {
-                controlarExibicaoSala();
-                clearTimeout(timeoutVerificarSalas);
-                timeoutVerificarSalas = setTimeout(verificarSalasDisponiveis, 500);
-            });
 
             $('#id_curso').on('change', function() {
                 const selectedOption = $(this).find('option:selected');
@@ -1218,16 +1155,26 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                     $('#info_status').text('✅ Em andamento');
                     
                     $('#cursoInfo').addClass('active');
+
+                    // Salva o turno no campo oculto
+                    const turno = selectedOption.data('turno');
+                    $('#turno_hidden').val(turno);
+
+                    // Limpa a sala selecionada anteriormente (se trocar de curso)
+                    $('#id_sala_hidden').val('');
+                    $('#salaSelecionada').hide();
                     
-                    if (selectedOption.data('turno') && selectedOption.data('turno') !== 'Não definido') {
-                        $('#turno').val(selectedOption.data('turno')).trigger('change');
-                    }
-                    
-                    controlarExibicaoSala();
                     verificarSalasDisponiveis();
                 } else {
                     $('#cursoInfo').removeClass('active');
                     $('#salasSugeridas').removeClass('active');
+                    
+                    $('#turno_hidden').val('');
+                    $('#horario_inicio').val('');
+                    $('#horario_fim').val('');
+                    
+                    $('#id_sala_hidden').val('');
+                    $('#salaSelecionada').hide();
                 }
             });
 
@@ -1237,34 +1184,20 @@ $titulo = 'Cadastrar Aulas - Gerenciamento de Ambientes';
                 return parts[2] + '/' + parts[1] + '/' + parts[0];
             }
 
-            $('#horario_fim').on('change', function() {
-                const inicio = $('#horario_inicio').val();
-                const fim = $(this).val();
-                if (inicio && fim && inicio >= fim) {
-                    alert('⚠️ O horário de fim deve ser posterior ao horário de início.');
-                    $(this).val('');
-                    $('#salasSugeridas').removeClass('active');
-                    controlarExibicaoSala();
-                }
-            });
-            
-            $('#horario_inicio').on('change', function() {
-                const fim = $('#horario_fim').val();
-                const inicio = $(this).val();
-                if (inicio && fim && inicio >= fim) {
-                    alert('⚠️ O horário de início deve ser anterior ao horário de fim.');
-                    $('#horario_fim').val('');
-                    $('#salasSugeridas').removeClass('active');
-                    controlarExibicaoSala();
-                }
-            });
-
             $('#formCadastro').on('submit', function(e) {
+                if (!$('#id_sala_hidden').val()) {
+                    e.preventDefault();
+                    alert('⚠️ Por favor, selecione uma sala na lista de Disponibilidade de Salas abaixo.');
+                    return false;
+                }
+                
                 $('#btnSubmit').prop('disabled', true).html('<i class="fas fa-spinner fa-spin"></i> Cadastrando...');
                 $('#loading').show();
             });
 
-            controlarExibicaoSala();
+            if ($('#id_curso').val()) {
+                $('#id_curso').trigger('change');
+            }
         });
     </script>
 </body>

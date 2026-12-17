@@ -164,10 +164,10 @@ try {
     // 4. Mensagem
     $mensagem = "Curso <strong>" . htmlspecialchars($curso['nome_curso']) . "</strong> inativado com sucesso!";
     if ($aulasRemovidas > 0) {
-        $mensagem .= " <br>📅 <strong>{$aulasRemovidas} aula(s)</strong> foram removidas permanentemente do banco de dados.";
-        $mensagem .= " <br>🔄 As salas foram automaticamente liberadas para outros agendamentos.";
+        $mensagem .= " {$aulasRemovidas} aula(s) foram removidas permanentemente do banco de dados.";
+        $mensagem .= " As salas foram automaticamente liberadas para outros agendamentos.";
     } else {
-        $mensagem .= " <br>📌 O curso não possuía aulas cadastradas.";
+        $mensagem .= " O curso não possuía aulas cadastradas.";
     }
     
     setMessage('success', $mensagem);

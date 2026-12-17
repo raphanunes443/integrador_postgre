@@ -231,10 +231,10 @@ $titulo = 'Cadastrar Curso - Gerenciador de Salas';
                     <label for="turno_curso"><i class="fas fa-sun"></i> Turno *</label>
                     <select name="turno_curso" id="turno_curso" required>
                         <option value="">Selecione o turno</option>
-                        <option value="manha">☀️ Manhã</option>
-                        <option value="tarde">☀️ Tarde</option>
-                        <option value="noite">🌙 Noite</option>
-                        <option value="integral">🔄 Integral</option>
+                        <option value="manha">Manhã</option>
+                        <option value="tarde">Tarde</option>
+                        <option value="noite">Noite</option>
+                        <option value="integral">Integral</option>
                     </select>
                 </div>
             </div>
@@ -255,18 +255,18 @@ $titulo = 'Cadastrar Curso - Gerenciador de Salas';
                 <label for="tipo_curso"><i class="fas fa-tag"></i> Tipo de Curso *</label>
                 <select name="tipo_curso" id="tipo_curso" required>
                     <option value="">Selecione o tipo</option>
-                    <option value="curso_tecnico">📘 Curso Técnico</option>
-                    <option value="curso_agil">⚡ Curso Ágil</option>
-                    <option value="pos_graduacao">🎓 Pós-graduação</option>
+                    <option value="curso_tecnico">Curso Técnico</option>
+                    <option value="curso_agil">Curso Ágil</option>
+                    <option value="pos_graduacao">Pós-graduação</option>
                 </select>
             </div>
 
             <div class="form-group">
                 <label for="status_curso"><i class="fas fa-circle"></i> Status do Curso</label>
                 <select name="status_curso" id="status_curso">
-                    <option value="ativo" selected>✅ Ativo</option>
-                    <option value="inativo">❌ Inativo</option>
-                    <option value="concluido">📌 Concluído</option>
+                    <option value="ativo" selected>Ativo</option>
+                    <option value="inativo">Inativo</option>
+                    <option value="concluido">Concluído</option>
                 </select>
             </div>
 

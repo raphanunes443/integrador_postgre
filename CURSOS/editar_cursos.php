@@ -309,14 +309,14 @@ try {
                     ':id_curso' => $id_curso, ':id_cliente' => $id_cliente
                 ]);
                 
-                $mensagem = "✅ Curso atualizado com sucesso!";
-                if ($total_pulados > 0) $mensagem .= " <br>📅 <strong>{$total_pulados} dia(s)</strong> foram pulados por serem recessos/feriados específicos deste curso.";
+                $mensagem = "Curso atualizado com sucesso!";
+                if ($total_pulados > 0) $mensagem .= " <br><i class='fas fa-calendar-days curso-icon' aria-hidden='true'></i> <strong>{$total_pulados} dia(s)</strong> foram pulados por serem recessos/feriados específicos deste curso.";
                 if ($dataInicioAlteradaComAulas) {
-                    $mensagem .= " <br>📅 <strong>Data de início alterada!</strong> As <strong>{$aulasRemovidas} aula(s)</strong> existentes foram <strong>removidas permanentemente</strong>.";
-                    $mensagem .= " <br>🔄 <strong>Nova data de fim:</strong> " . date('d/m/Y', strtotime($data_fim_calculada));
-                    $mensagem .= " <br>📝 <strong>Por favor, remaneje as aulas do curso.</strong>";
+                    $mensagem .= " <br><i class='fas fa-calendar-days curso-icon' aria-hidden='true'></i> <strong>Data de início alterada!</strong> As <strong>{$aulasRemovidas} aula(s)</strong> existentes foram <strong>removidas permanentemente</strong>.";
+                    $mensagem .= " <br><i class='fas fa-rotate curso-icon' aria-hidden='true'></i> <strong>Nova data de fim:</strong> " . date('d/m/Y', strtotime($data_fim_calculada));
+                    $mensagem .= " <br><i class='fas fa-pen-to-square curso-icon' aria-hidden='true'></i> <strong>Por favor, remaneje as aulas do curso.</strong>";
                 } elseif ($dataInicioAlterada) {
-                    $mensagem .= " <br>📅 Nova data de fim: <strong>" . date('d/m/Y', strtotime($data_fim_calculada)) . "</strong>";
+                    $mensagem .= " <br><i class='fas fa-calendar-days curso-icon' aria-hidden='true'></i> Nova data de fim: <strong>" . date('d/m/Y', strtotime($data_fim_calculada)) . "</strong>";
                 }
                 
                 $statusMudou = ($status_curso !== $statusAtual);
@@ -327,20 +327,20 @@ try {
                         $stmtStatus = $conn->prepare("UPDATE cursos SET status_curso = 'inativo' WHERE id_curso = :id_curso AND id_cliente = :id_cliente");
                         $stmtStatus->execute([':id_curso' => $id_curso, ':id_cliente' => $id_cliente]);
                         if ($dataFimAtual) $_SESSION['data_fim_backup_' . $id_curso] = $dataFimAtual;
-                        $mensagem .= " <br>⛔ Curso inativado. " . $resultadoRemocao['message'];
+                        $mensagem .= " <br><i class='fas fa-ban curso-icon' aria-hidden='true'></i> Curso inativado. " . $resultadoRemocao['message'];
                     } elseif ($status_curso === 'ativo' && $statusAtual === 'inativo') {
                         $dataFimRecuperada = $_SESSION['data_fim_backup_' . $id_curso] ?? $data_fim_calculada;
                         if ($dataFimRecuperada) {
                             $stmtStatus = $conn->prepare("UPDATE cursos SET status_curso = 'ativo', data_fim_curso_calculada = :data_fim WHERE id_curso = :id_curso AND id_cliente = :id_cliente");
                             $stmtStatus->execute([':data_fim' => $dataFimRecuperada, ':id_curso' => $id_curso, ':id_cliente' => $id_cliente]);
                             unset($_SESSION['data_fim_backup_' . $id_curso]);
-                            $mensagem .= " <br>🟢 Curso reativado! Data de fim: " . date('d/m/Y', strtotime($dataFimRecuperada));
-                            $mensagem .= " <br>📝 <strong>Lembre-se de cadastrar novas aulas para este curso.</strong>";
+                            $mensagem .= " <br><i class='fas fa-circle-check curso-icon' aria-hidden='true'></i> Curso reativado! Data de fim: " . date('d/m/Y', strtotime($dataFimRecuperada));
+                            $mensagem .= " <br><i class='fas fa-pen-to-square curso-icon' aria-hidden='true'></i> <strong>Lembre-se de cadastrar novas aulas para este curso.</strong>";
                         } else {
                             $stmtStatus = $conn->prepare("UPDATE cursos SET status_curso = 'ativo' WHERE id_curso = :id_curso AND id_cliente = :id_cliente");
                             $stmtStatus->execute([':id_curso' => $id_curso, ':id_cliente' => $id_cliente]);
                             unset($_SESSION['data_fim_backup_' . $id_curso]);
-                            $mensagem .= " <br>🟢 Curso reativado, mas a data de fim não pôde ser recuperada.";
+                            $mensagem .= " <br><i class='fas fa-circle-check curso-icon' aria-hidden='true'></i> Curso reativado, mas a data de fim não pôde ser recuperada.";
                         }
                     } else {
                         $stmtStatus = $conn->prepare("UPDATE cursos SET status_curso = :status WHERE id_curso = :id_curso AND id_cliente = :id_cliente");
@@ -355,15 +355,15 @@ try {
                 
             } catch (Exception $e) {
                 if (isset($conn) && $conn->inTransaction()) $conn->rollBack();
-                setMessage('error', '❌ ' . $e->getMessage());
+                setMessage('error', $e->getMessage());
                 redirect('editar_cursos.php?id=' . $id_curso);
             } catch (PDOException $e) {
                 if (isset($conn) && $conn->inTransaction()) $conn->rollBack();
-                setMessage('error', '❌ Erro ao processar: ' . $e->getMessage());
+                setMessage('error', 'Erro ao processar: ' . $e->getMessage());
                 redirect('editar_cursos.php?id=' . $id_curso);
             }
         } else {
-            setMessage('error', '⚠️ ' . implode(' ', $erros));
+            setMessage('error', implode(' ', $erros));
             redirect('editar_cursos.php?id=' . $id_curso);
         }
     }
@@ -392,6 +392,7 @@ $titulo = 'Editar Curso - Gerenciador de Salas';
 <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
 
 <style>
+    .main .curso-icon { color: #1a73e8; }
     .select2-container--default .select2-selection--single { border: 1px solid #e2e9f3; border-radius: 8px; height: 42px; padding: 4px 8px; background: #fafcff; }
     .select2-container--default .select2-selection--single .select2-selection__rendered { line-height: 32px; color: #1a2639; }
     .select2-container--default .select2-selection--single .select2-selection__arrow { height: 40px; }
@@ -480,7 +481,7 @@ $titulo = 'Editar Curso - Gerenciador de Salas';
         <div class="alert alert-warning-strong" style="margin-bottom: 20px;">
             <i class="fas fa-exclamation-triangle" style="font-size: 20px;"></i>
             <div>
-                <strong>⚠️ ATENÇÃO!</strong> Este curso possui <strong><?php echo $totalAulas; ?> aula(s)</strong> cadastradas.
+                <strong><i class="fas fa-triangle-exclamation curso-icon" aria-hidden="true"></i> ATENÇÃO!</strong> Este curso possui <strong><?php echo $totalAulas; ?> aula(s)</strong> cadastradas.
                 <br><strong>Se você alterar a data de início, TODAS as aulas serão REMOVIDAS PERMANENTEMENTE</strong>.
                 <br><span style="color: #dc3545; font-weight: bold;">Esta ação NÃO pode ser desfeita!</span>
             </div>
@@ -491,7 +492,7 @@ $titulo = 'Editar Curso - Gerenciador de Salas';
         <div class="alert alert-danger-strong" style="margin-bottom: 20px;">
             <i class="fas fa-exclamation-triangle" style="font-size: 20px;"></i>
             <div>
-                <strong>⚠️ ATENÇÃO!</strong> Ao alterar o status para <strong>"INATIVO"</strong>, <strong>TODAS as aulas serão REMOVIDAS PERMANENTEMENTE</strong>.
+                <strong><i class="fas fa-triangle-exclamation curso-icon" aria-hidden="true"></i> ATENÇÃO!</strong> Ao alterar o status para <strong>"INATIVO"</strong>, <strong>TODAS as aulas serão REMOVIDAS PERMANENTEMENTE</strong>.
                 <br><strong style="color: #dc3545;">Esta ação NÃO pode ser desfeita!</strong>
             </div>
         </div>
@@ -501,7 +502,7 @@ $titulo = 'Editar Curso - Gerenciador de Salas';
         <div class="alert alert-info-strong" style="margin-bottom: 20px;">
             <i class="fas fa-info-circle" style="font-size: 20px;"></i>
             <div>
-                <strong>📌 Curso Inativo</strong>
+                <strong><i class="fas fa-thumbtack curso-icon" aria-hidden="true"></i> Curso Inativo</strong>
                 <br>Para reativá-lo, altere o status para <strong>"Ativo"</strong> e cadastre novas aulas.
                 <br><strong style="color: #0d47a1;">A data de fim será restaurada automaticamente ao reativar.</strong>
             </div>
@@ -587,10 +588,10 @@ $titulo = 'Editar Curso - Gerenciador de Salas';
                     <label for="turno_curso"><i class="fas fa-sun"></i> Turno *</label>
                     <select name="turno_curso" id="turno_curso" required>
                         <option value="">Selecione o turno</option>
-                        <option value="manha" <?php echo $curso['turno_curso'] == 'manha' ? 'selected' : ''; ?>>☀️ Manhã</option>
-                        <option value="tarde" <?php echo $curso['turno_curso'] == 'tarde' ? 'selected' : ''; ?>>☀️ Tarde</option>
-                        <option value="noite" <?php echo $curso['turno_curso'] == 'noite' ? 'selected' : ''; ?>>🌙 Noite</option>
-                        <option value="integral" <?php echo $curso['turno_curso'] == 'integral' ? 'selected' : ''; ?>>🔄 Integral</option>
+                        <option value="manha" <?php echo $curso['turno_curso'] == 'manha' ? 'selected' : ''; ?>>Manhã</option>
+                        <option value="tarde" <?php echo $curso['turno_curso'] == 'tarde' ? 'selected' : ''; ?>>Tarde</option>
+                        <option value="noite" <?php echo $curso['turno_curso'] == 'noite' ? 'selected' : ''; ?>>Noite</option>
+                        <option value="integral" <?php echo $curso['turno_curso'] == 'integral' ? 'selected' : ''; ?>>Integral</option>
                     </select>
                 </div>
             </div>
@@ -616,18 +617,18 @@ $titulo = 'Editar Curso - Gerenciador de Salas';
                 <label for="tipo_curso"><i class="fas fa-tag"></i> Tipo de Curso *</label>
                 <select name="tipo_curso" id="tipo_curso" required>
                     <option value="">Selecione o tipo</option>
-                    <option value="curso_tecnico" <?php echo $curso['tipo_curso'] == 'curso_tecnico' ? 'selected' : ''; ?>>📘 Curso Técnico</option>
-                    <option value="curso_agil" <?php echo $curso['tipo_curso'] == 'curso_agil' ? 'selected' : ''; ?>>⚡ Curso Ágil</option>
-                    <option value="pos_graduacao" <?php echo $curso['tipo_curso'] == 'pos_graduacao' ? 'selected' : ''; ?>>🎓 Pós-graduação</option>
+                    <option value="curso_tecnico" <?php echo $curso['tipo_curso'] == 'curso_tecnico' ? 'selected' : ''; ?>>Curso Técnico</option>
+                    <option value="curso_agil" <?php echo $curso['tipo_curso'] == 'curso_agil' ? 'selected' : ''; ?>>Curso Ágil</option>
+                    <option value="pos_graduacao" <?php echo $curso['tipo_curso'] == 'pos_graduacao' ? 'selected' : ''; ?>>Pós-graduação</option>
                 </select>
             </div>
 
             <div class="form-group">
                 <label for="status_curso"><i class="fas fa-circle"></i> Status do Curso</label>
                 <select name="status_curso" id="status_curso" required>
-                    <option value="ativo" <?php echo ($curso['status_curso'] ?? 'ativo') == 'ativo' ? 'selected' : ''; ?>>✅ Ativo</option>
-                    <option value="inativo" <?php echo ($curso['status_curso'] ?? 'ativo') == 'inativo' ? 'selected' : ''; ?>>❌ Inativo</option>
-                    <option value="concluido" <?php echo ($curso['status_curso'] ?? 'ativo') == 'concluido' ? 'selected' : ''; ?>>📌 Concluído</option>
+                    <option value="ativo" <?php echo ($curso['status_curso'] ?? 'ativo') == 'ativo' ? 'selected' : ''; ?>>Ativo</option>
+                    <option value="inativo" <?php echo ($curso['status_curso'] ?? 'ativo') == 'inativo' ? 'selected' : ''; ?>>Inativo</option>
+                    <option value="concluido" <?php echo ($curso['status_curso'] ?? 'ativo') == 'concluido' ? 'selected' : ''; ?>>Concluído</option>
                 </select>
                 <?php if (!empty($curso['data_fim_curso_calculada'])): ?>
                     <small style="color: #1a73e8; display: block; margin-top: 4px;">
@@ -660,7 +661,7 @@ $titulo = 'Editar Curso - Gerenciador de Salas';
         document.getElementById('data_inicio_curso').addEventListener('change', function() {
             var novaDataInicio = this.value;
             if (novaDataInicio !== dataInicioOriginal && totalAulas > 0 && statusAtual !== 'inativo') {
-                if (!confirm('📅 ATENÇÃO!\n\nVocê está alterando a data de início.\n\nTODAS as ' + totalAulas + ' aulas serão REMOVIDAS PERMANENTEMENTE.\n\nDeseja continuar?')) {
+                if (!confirm('ATENÇÃO!\n\nVocê está alterando a data de início.\n\nTODAS as ' + totalAulas + ' aulas serão REMOVIDAS PERMANENTEMENTE.\n\nDeseja continuar?')) {
                     this.value = dataInicioOriginal;
                 }
             }
@@ -669,12 +670,12 @@ $titulo = 'Editar Curso - Gerenciador de Salas';
         document.getElementById('status_curso').addEventListener('change', function() {
             var novoStatus = this.value;
             if (novoStatus === 'inativo' && statusAtual !== 'inativo' && totalAulas > 0) {
-                if (!confirm('⚠️ ATENÇÃO!\n\nAo alterar para INATIVO, TODAS as aulas serão REMOVIDAS PERMANENTEMENTE.\n\nDeseja continuar?')) {
+                if (!confirm('ATENÇÃO!\n\nAo alterar para INATIVO, TODAS as aulas serão REMOVIDAS PERMANENTEMENTE.\n\nDeseja continuar?')) {
                     this.value = statusAtual;
                 }
             }
             if (novoStatus === 'ativo' && statusAtual === 'inativo') {
-                if (!confirm('📌 Reativar Curso\n\nVocê precisará cadastrar novas aulas. Deseja continuar?')) {
+                if (!confirm('Reativar Curso\n\nVocê precisará cadastrar novas aulas. Deseja continuar?')) {
                     this.value = statusAtual;
                 }
             }

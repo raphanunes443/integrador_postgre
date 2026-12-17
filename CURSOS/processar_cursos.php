@@ -203,9 +203,9 @@ try {
                 }
             }
             
-            $mensagem = '✅ Curso cadastrado com sucesso!';
-            if ($total_pulados > 0) { $mensagem .= " 📅{$total_pulados} dia(s) foram pulados por serem recessos/feriados."; }
-            if ($data_fim_curso_calculada) { $mensagem .= ' 📅 Data de fim: ' . date('d/m/Y', strtotime($data_fim_curso_calculada)) . ''; }
+            $mensagem = 'Curso cadastrado com sucesso!';
+            if ($total_pulados > 0) { $mensagem .= " {$total_pulados} dia(s) foram pulados por serem recessos/feriados."; }
+            if ($data_fim_curso_calculada) { $mensagem .= ' Data de fim: ' . date('d/m/Y', strtotime($data_fim_curso_calculada)) . ''; }
             
             setMessage('success', $mensagem);
             redirect('listar_cursos.php');
@@ -281,9 +281,9 @@ try {
                 ':id_curso' => $id_curso, ':id_cliente' => $id_cliente, ':id_unidade' => $id_unidade
             ]);
             
-            $mensagem = '✅ Curso atualizado com sucesso!';
-            if ($total_pulados > 0) { $mensagem .= " 📅 {$total_pulados} dia(s) foram pulados por serem recessos/feriados específicos deste curso."; }
-            if ($data_fim_curso_calculada) { $mensagem .= ' 📅 Nova data de fim: ' . date('d/m/Y', strtotime($data_fim_curso_calculada)) . ''; }
+            $mensagem = 'Curso atualizado com sucesso!';
+            if ($total_pulados > 0) { $mensagem .= " {$total_pulados} dia(s) foram pulados por serem recessos/feriados específicos deste curso."; }
+            if ($data_fim_curso_calculada) { $mensagem .= ' Nova data de fim: ' . date('d/m/Y', strtotime($data_fim_curso_calculada)) . ''; }
             setMessage('success', $mensagem);
             
             redirect('listar_cursos.php');

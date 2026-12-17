@@ -174,10 +174,10 @@ $iniciais = $iniciais ?: 'U';
         /* MENU RÁPIDO */
         .card-panel { background: #ffffff; border-radius: 16px; border: 1px solid #ebf0f8; padding: 24px 28px; margin-bottom: 20px; }
         .menu-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 15px; margin-top: 15px; }
-        .menu-item { background: #f8faff; padding: 20px; border-radius: 12px; text-align: center; text-decoration: none; color: #1a2639; transition: all 0.2s; border: 1px solid #eef3fa; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
-        .menu-item:hover { background: #e3f2fd; border-color: #1a73e8; transform: translateY(-2px); }
-        .menu-item i { font-size: 28px; color: #1a73e8; }
-        .menu-item .name { font-weight: 600; font-size: 14px; }
+        .menu-grid .menu-item { background: #f8faff; padding: 20px; border-radius: 12px; text-align: center; text-decoration: none; color: #1a2639; transition: all 0.2s; border: 1px solid #eef3fa; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
+        .menu-grid .menu-item:hover { background: #e3f2fd; border-color: #1a73e8; transform: translateY(-2px); }
+        .menu-grid .menu-item i { font-size: 28px; color: #1a73e8; }
+        .menu-grid .menu-item .name { font-weight: 600; font-size: 14px; }
 
         /* NOVO: BLOCO DE FUTURO TUTORIAL */
         .future-tutorial-card {

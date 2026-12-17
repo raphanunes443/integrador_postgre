@@ -182,11 +182,11 @@ function getDiaSemana($data) {
 function getStatusBadge($status) {
     $classes = ['agendada' => 'badge-agendada', 'realizada' => 'badge-realizada', 'cancelada' => 'badge-cancelada', 'remarcada' => 'badge-remarcada', 'aguardando_remarcacao' => 'badge-aguardando'];
     $icons = ['agendada' => 'fa-calendar-check', 'realizada' => 'fa-check-circle', 'cancelada' => 'fa-times-circle', 'remarcada' => 'fa-clock', 'aguardando_remarcacao' => 'fa-hourglass-half'];
-    $labels = ['agendada' => '📅 Agendada', 'realizada' => '✅ Realizada', 'cancelada' => '❌ Cancelada', 'remarcada' => '🔄 Remarcada', 'aguardando_remarcacao' => '⏳ Aguardando'];
-    return '<span class="' . ($classes[$status] ?? 'badge-agendada') . '"><i class="fas ' . ($icons[$status] ?? 'fa-calendar-check') . '"></i> ' . ($labels[$status] ?? $status) . '</span>';
+    $labels = ['agendada' => 'Agendada', 'realizada' => 'Realizada', 'cancelada' => 'Cancelada', 'remarcada' => 'Remarcada', 'aguardando_remarcacao' => 'Aguardando'];
+    return '<span class="' . ($classes[$status] ?? 'badge-agendada') . '"><i class="fas curso-icon ' . ($icons[$status] ?? 'fa-calendar-check') . '"></i> ' . ($labels[$status] ?? $status) . '</span>';
 }
 function getTurnoLabel($turno) {
-    $turnos = ['manha' => '☀️ Manhã', 'tarde' => '🌤️ Tarde', 'noite' => '🌙 Noite'];
+    $turnos = ['manha' => 'Manhã', 'tarde' => 'Tarde', 'noite' => 'Noite'];
     return $turnos[$turno] ?? $turno;
 }
 function isFimDeSemana($data) { return date('N', strtotime($data)) >= 6; }
@@ -218,6 +218,7 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
     <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600;14..32,700&display=swap" rel="stylesheet"/>
     
     <style>
+    .main .curso-icon { color: #1a73e8; }
         /* [MANTIDO O MESMO CSS DO SEU ARQUIVO ORIGINAL] */
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Inter', sans-serif; background: #f0f4fb; display: flex; height: 100vh; overflow: hidden; }
@@ -242,16 +243,17 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
         .btn-success:hover { background: #218838; transform: scale(1.02); }
         
         .info-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 24px; flex-shrink: 0; }
-        .info-card { background: #ffffff; border-radius: 12px; padding: 18px 20px; border: 1px solid #ebf0f8; text-align: center; transition: all 0.2s; }
+        .info-card { -webkit-user-select: none; user-select: none; border-radius: 12px; padding: 18px 20px; border: 1px solid var(--card-border, #ebf0f8); text-align: center; transition: all 0.2s; }
         .info-card:hover { box-shadow: 0 4px 16px rgba(0,0,0,0.06); transform: translateY(-2px); }
         .info-card .icon { font-size: 28px; margin-bottom: 6px; }
-        .info-card .number { font-size: 26px; font-weight: 700; color: #0e1a2b; }
+        .main .info-card .curso-icon { color: var(--number-color, #1a73e8); }
+        .info-card .number { font-size: 26px; font-weight: 700; color: var(--number-color, #0e1a2b); }
         .info-card .label { font-size: 13px; color: #7a8aa0; font-weight: 500; }
-        .info-card .number.blue { color: #1a73e8; }
-        .info-card .number.green { color: #28a745; }
-        .info-card .number.orange { color: #f9ab00; }
-        .info-card .number.red { color: #dc3545; }
-        .info-card .number.purple { color: #6f42c1; }
+        .info-card.blue { background: #f0f6ff; --number-color: #1a73e8; --card-border: #b8d4fa; }
+        .info-card.green { background: #f0faf2; --number-color: #28a745; --card-border: #b5dfbd; }
+        .info-card.orange { background: #fff8eb; --number-color: #f9ab00; --card-border: #f3d591; }
+        .info-card.red { background: #fff1f3; --number-color: #dc3545; --card-border: #efbec6; }
+        .info-card.purple { background: #f7f2ff; --number-color: #6f42c1; --card-border: #d9c6f3; }
         
         .curso-detalhes { background: #ffffff; border-radius: 16px; border: 1px solid #ebf0f8; padding: 28px 32px; margin-bottom: 24px; flex-shrink: 0; }
         .curso-header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 16px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 2px solid #f0f4fb; }
@@ -264,10 +266,14 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
         .status-concluido { background: #e3f2fd; color: #0d47a1; }
         
         .curso-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px 24px; }
-        .curso-item { display: flex; flex-direction: column; padding: 10px 14px; background: #f8faff; border-radius: 10px; border: 1px solid #eef4fa; }
+        .curso-item { min-width: 0; display: flex; flex-direction: column; padding: 10px 14px; background: #f8faff; border-radius: 10px; border: 1px solid #eef4fa; }
         .curso-item .label { font-size: 11px; color: #7a8aa0; text-transform: uppercase; font-weight: 600; letter-spacing: 0.3px; }
         .curso-item .value { font-size: 15px; font-weight: 600; color: #0e1a2b; margin-top: 2px; }
         .curso-item .value i { color: #1a73e8; margin-right: 6px; }
+        .curso-item .periodo-datas { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+        .curso-item .professor-email { display: flex; align-items: baseline; margin-top: 4px; font-size: 12px; color: #7a8aa0; font-weight: 400; }
+        .curso-item .professor-email i { flex-shrink: 0; }
+        .curso-item .professor-email span { min-width: 0; overflow-wrap: anywhere; }
         .curso-item .value .badge-tipo { font-size: 12px; font-weight: 500; padding: 2px 10px; border-radius: 12px; }
         .badge-tipo-tecnico { background: #e3f2fd; color: #0d47a1; }
         .badge-tipo-agil { background: #e8f5e9; color: #1b5e20; }
@@ -394,29 +400,29 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
         </header>
 
         <div class="info-cards">
-            <div class="info-card">
-                <div class="icon">📚</div>
-                <div class="number blue"><?php echo $totalAulas; ?></div>
+            <div class="info-card blue">
+                <div class="icon"><i class="fas fa-book-open curso-icon" aria-hidden="true"></i></div>
+                <div class="number"><?php echo $totalAulas; ?></div>
                 <div class="label">Total de Aulas</div>
             </div>
-            <div class="info-card">
-                <div class="icon">✅</div>
-                <div class="number green"><?php echo $aulasRealizadas; ?></div>
+            <div class="info-card green">
+                <div class="icon"><i class="fas fa-circle-check curso-icon" aria-hidden="true"></i></div>
+                <div class="number"><?php echo $aulasRealizadas; ?></div>
                 <div class="label">Aulas Realizadas</div>
             </div>
-            <div class="info-card">
-                <div class="icon">📅</div>
-                <div class="number orange"><?php echo $curso['aulas_agendadas'] ?? 0; ?></div>
+            <div class="info-card orange">
+                <div class="icon"><i class="fas fa-calendar-days curso-icon" aria-hidden="true"></i></div>
+                <div class="number"><?php echo $curso['aulas_agendadas'] ?? 0; ?></div>
                 <div class="label">Aulas Agendadas</div>
             </div>
-            <div class="info-card">
-                <div class="icon">⏳</div>
-                <div class="number purple"><?php echo $curso['aulas_aguardando'] ?? 0; ?></div>
+            <div class="info-card purple">
+                <div class="icon"><i class="fas fa-hourglass-half curso-icon" aria-hidden="true"></i></div>
+                <div class="number"><?php echo $curso['aulas_aguardando'] ?? 0; ?></div>
                 <div class="label">Aguardando</div>
             </div>
-            <div class="info-card">
-                <div class="icon">❌</div>
-                <div class="number red"><?php echo $curso['aulas_canceladas'] ?? 0; ?></div>
+            <div class="info-card red">
+                <div class="icon"><i class="fas fa-circle-xmark curso-icon" aria-hidden="true"></i></div>
+                <div class="number"><?php echo $curso['aulas_canceladas'] ?? 0; ?></div>
                 <div class="label">Canceladas</div>
             </div>
         </div>
@@ -429,9 +435,9 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
                     <?php
                         $statusClass = '';
                         $statusLabel = $curso['status_curso'];
-                        if ($curso['status_curso'] === 'ativo') { $statusClass = 'status-ativo'; $statusLabel = '✅ Ativo'; }
-                        elseif ($curso['status_curso'] === 'inativo') { $statusClass = 'status-inativo'; $statusLabel = '❌ Inativo'; }
-                        elseif ($curso['status_curso'] === 'concluido') { $statusClass = 'status-concluido'; $statusLabel = '📌 Concluído'; }
+                        if ($curso['status_curso'] === 'ativo') { $statusClass = 'status-ativo'; $statusLabel = '<i class="fas fa-circle-check curso-icon" aria-hidden="true"></i> Ativo'; }
+                        elseif ($curso['status_curso'] === 'inativo') { $statusClass = 'status-inativo'; $statusLabel = '<i class="fas fa-circle-xmark curso-icon" aria-hidden="true"></i> Inativo'; }
+                        elseif ($curso['status_curso'] === 'concluido') { $statusClass = 'status-concluido'; $statusLabel = '<i class="fas fa-thumbtack curso-icon" aria-hidden="true"></i> Concluído'; }
                     ?>
                     <span class="status <?php echo $statusClass; ?>"><?php echo $statusLabel; ?></span>
                 </div>
@@ -445,10 +451,9 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
             <div class="curso-grid">
                 <div class="curso-item">
                     <span class="label"><i class="fas fa-calendar-alt"></i> Período</span>
-                    <span class="value">
-                        <i class="fas fa-calendar-plus"></i> <?php echo formatarData($curso['data_inicio_curso']); ?>
-                        <i class="fas fa-arrow-right" style="color: #7a8aa0; font-size: 12px;"></i>
-                        <i class="fas fa-calendar-check"></i> <?php echo formatarData($curso['data_fim_curso_calculada']); ?>
+                    <span class="value periodo-datas">
+                        <span><?php echo formatarData($curso['data_inicio_curso']); ?></span>
+                        <span><i class="fas fa-arrow-right" role="img" aria-label="Até"></i><?php echo formatarData($curso['data_fim_curso_calculada']); ?></span>
                     </span>
                 </div>
                 <div class="curso-item">
@@ -472,8 +477,8 @@ $titulo = 'Detalhes do Curso - Gerenciamento de Ambientes';
                         <?php if (!empty($curso['nome_professor_responsavel'])): ?>
                             <i class="fas fa-user"></i> <?php echo htmlspecialchars($curso['nome_professor_responsavel']); ?>
                             <?php if (!empty($curso['email_professor_responsavel'])): ?>
-                                <br><span style="font-size: 12px; color: #7a8aa0; font-weight: 400;">
-                                    <i class="fas fa-envelope"></i> <?php echo htmlspecialchars($curso['email_professor_responsavel']); ?>
+                                <span class="professor-email">
+                                    <i class="fas fa-envelope" aria-hidden="true"></i><span><?php echo htmlspecialchars($curso['email_professor_responsavel']); ?></span>
                                 </span>
                             <?php endif; ?>
                         <?php else: ?>

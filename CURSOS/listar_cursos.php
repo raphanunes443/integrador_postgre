@@ -175,6 +175,7 @@ function montar_url_com_filtros($pagina = null) {
     <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600;14..32,700&display=swap" rel="stylesheet"/>
     
     <style>
+    .main .curso-icon { color: #1a73e8; }
         /* MANTIDO O MESMO CSS */
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Inter', sans-serif; background: #f0f4fb; display: flex; height: 100vh; overflow: hidden; }
@@ -222,13 +223,12 @@ function montar_url_com_filtros($pagina = null) {
 
         .actions { display: flex; gap: 6px; flex-wrap: wrap; }
         .actions .btn-action { font-size: 12px; font-weight: 500; text-decoration: none; padding: 4px 12px; border-radius: 60px; transition: all 0.2s; display: inline-flex; align-items: center; gap: 4px; }
-        .actions .btn-detalhes { background: #e8f0fe; color: #1a73e8; }
-        .actions .btn-detalhes:hover { background: #d0dcfa; color: #0d47a1; }
+        td .btn-detalhes { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 5px 10px; border-radius: 60px; background: #e8f0fe; color: #174ea6; font-size: 12px; font-weight: 600; text-decoration: none; white-space: nowrap; }
+        td .btn-detalhes:hover, td .btn-detalhes:focus-visible { background: #d0dcfa; color: #0d47a1; }
         .actions .btn-edit { background: #fff3e0; color: #e37400; }
         .actions .btn-edit:hover { background: #ffe0b2; color: #bf360c; }
 
         .ultima-aula-info { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
-        .ultima-aula-info .aula-numero { font-weight: 600; color: #1a73e8; }
         .ultima-aula-info .aula-data { font-size: 11px; color: #7a8aa0; }
         .ultima-aula-info .sem-aulas { color: #f9ab00; font-weight: 600; }
         .ultima-aula-info .aguardando { color: #999; }
@@ -402,8 +402,8 @@ function montar_url_com_filtros($pagina = null) {
                             ?>
                                 <tr>
                                     <td style="text-align: center;">
-                                        <a href="../CRONOGRAMA_AULAS/detalhes_curso.php?id=<?php echo $curso['id_curso']; ?>" class="btn-action btn-detalhes" title="Ver detalhes do curso">
-                                            <i class="fas fa-eye"></i>
+                                        <a href="detalhes_curso.php?id=<?php echo (int)$curso['id_curso']; ?>" class="btn-action btn-detalhes" title="Ver detalhes do curso">
+                                            <i class="fas fa-eye curso-icon" aria-hidden="true"></i> Detalhes
                                         </a>
                                     </td>
                                     <td><strong><?php echo htmlspecialchars($curso['numero_curso']); ?></strong></td>
@@ -416,7 +416,7 @@ function montar_url_com_filtros($pagina = null) {
                                         <?php 
                                             $dias_letivos = $curso['dias_letivos'] ?? '-';
                                             if ($dias_letivos !== '-' && $dias_letivos > 0) {
-                                                echo '<span style="font-weight: 600; color: #1a73e8;">' . $dias_letivos . ' dias</span>';
+                                                echo (int)$dias_letivos . ' dias';
                                             } else {
                                                 echo '<span style="color: #999;">Não calculado</span>';
                                             }
